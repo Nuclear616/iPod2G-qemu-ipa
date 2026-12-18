@@ -2,7 +2,11 @@ name: Build IPA
 
 on:
   push:
-    branches: [main]
+    branches: [main, work/ios-qemu-runtime]
+    paths:
+      - "Sources/**"
+      - "project.yml"
+      - ".github/workflows/build-ipa.yml"
   workflow_dispatch:
 
 permissions:
