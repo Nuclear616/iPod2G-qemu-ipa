@@ -4,21 +4,26 @@ An iOS app work area for a QEMU-based iPod touch 2G (N72AP) emulator.
 
 ## Current status
 
-The repository contains a SwiftUI app shell and a CI workflow to build the upstream `devos50/qemu-ios` ARM system emulator from its `ipod_touch_2g` branch. The engine workflow currently produces a **macOS host executable artifact** for smoke testing and is not yet linked into the iOS app. The app cannot boot the device at this stage.
+The app contains a SwiftUI shell and persistent firmware-file importing. The Boot button remains disabled because the QEMU engine is not linked into the app and there is no app-callable boot bridge yet.
+
+The experimental engine workflow cross-compiles QEMU's ARM system core for iOS arm64 and uploads the static core and dependency archives. This confirms compilation for the target architecture; it does **not** produce a ready-to-link framework or a bootable app. The archive still needs a C/Objective-C bridge, target-compatible third-party libraries, display/input wiring, and lifecycle handling.
+
+The unsigned IPA workflow packages the app shell. It does not include a working emulator runtime.
 
 ## Build workflows
 
-- **Build IPA**: builds and packages the unsigned iOS app.
-- **Build QEMU-iOS engine (upstream macOS target)**: checks out the upstream branch, compiles `qemu-system-arm`, and uploads the executable and license/instruction files as an artifact.
+- **Build IPA**: builds and packages the unsigned iOS app shell.
+- **Experimental iOS QEMU Core**: cross-compiles the upstream ARM system core and uploads archives and build diagnostics. Run it from Actions.
 
-Run the engine workflow manually from Actions. The artifact is intended for macOS-host testing; it is not an iOS executable.
+## Work still needed for an actual boot
 
-## Remaining iOS integration
+- Build or package all QEMU and third-party dependencies for iOS and link them into the app.
+- Add an app-callable engine bridge that configures the N72AP machine and starts/stops QEMU.
+- Add a live guest display and touch input.
+- Select and validate the user's matching BootROM, NOR and NAND images for iPhone OS 2.1.1, then verify a real boot on an iOS device.
+- Implement and verify host-backed guest Wi-Fi, jailbreak and Cydia certificate behavior before marking those features supported.
 
-- Build QEMU's ARM system emulator for an iOS-compatible target and expose an app-callable backend (QEMU upstream's documented build is desktop-oriented).
-- Connect the N72AP machine/device model and BootROM/NOR/NAND assets to the backend.
-- Add emulator display rendering, touch input, run/pause/stop lifecycle, and storage persistence.
-- Test an actual boot to iPhone OS 2.1.1 on device.
+The first storage target is 8 GiB raw NAND. Later firmware versions can be supported after matching user files are available and each version is validated. Imported files are copied into app storage and the app checks available space before import.
 
 Firmware and device dumps should be supplied by the user and handled in accordance with applicable law.
 
@@ -26,4 +31,4 @@ Firmware and device dumps should be supplied by the user and handled in accordan
 
 - Source: https://github.com/devos50/qemu-ios
 - Branch: `ipod_touch_2g`
-- Upstream license files are included with the engine artifact.
+- Upstream code and licenses are included in the engine build source.
