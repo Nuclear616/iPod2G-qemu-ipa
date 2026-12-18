@@ -103,11 +103,10 @@ cd "$QEMU_SOURCE"
   --disable-tools --disable-docs
 
 ninja -C build qemu-system-arm-unsigned
-ninja -C build -t commands qemu-system-arm > "$OUTPUT/qemu-link-commands.txt"
 CORE="$QEMU_SOURCE/build/libqemu-arm-softmmu.fa"
 test -s "$CORE"
 xcrun lipo "$CORE" -verify_arch arm64
-file "$QEMU_SOURCE/build/arm-softmmu/qemu-system-arm-unsigned"
+file "$QEMU_SOURCE/build/qemu-system-arm-unsigned"
 
 mkdir -p "$OUTPUT/qemu-archives" "$OUTPUT/ios-dependencies"
 find "$QEMU_SOURCE/build" -type f \( -name '*.a' -o -name '*.fa' \) -print0 |
@@ -125,7 +124,8 @@ cp "$QEMU_SOURCE/config.log" "$OUTPUT/" 2>/dev/null || true
 
 clang -target arm64-apple-ios15.0 -isysroot "$SDK" -I"$APP_SOURCE/Sources" \
   -c "$APP_SOURCE/Sources/QEMURuntime.c" -o "$OUTPUT/QEMURuntime.o"
-mapfile -t QEMU_ARCHIVES < <(find "$QEMU_SOURCE/build" -type f \( -name '*.a' -o -name '*.fa' \) | sort)
+QEMU_ARCHIVES=()
+while IFS= read -r archive; do QEMU_ARCHIVES+=("$archive"); done < <(find "$QEMU_SOURCE/build" -type f \( -name '*.a' -o -name '*.fa' \))
 test "${#QEMU_ARCHIVES[@]}" -gt 0
 xcrun libtool -static -o "$OUTPUT/libQEMURuntime.a" "$OUTPUT/QEMURuntime.o" "${QEMU_ARCHIVES[@]}"
 xcrun lipo "$OUTPUT/libQEMURuntime.a" -verify_arch arm64
