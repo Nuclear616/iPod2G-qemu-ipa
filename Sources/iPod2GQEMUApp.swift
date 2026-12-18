@@ -340,10 +340,10 @@ struct BootQEMUPage: View {
                             .foregroundStyle(.white)
                             .shadow(color: .black.opacity(0.8), radius: 2, y: 2)
                     }
-                    Text("N72AP • ARMv6 • CLASSIC MODE")
+                    Text("N72AP • 320×480 • iOS 2.1.1")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .tracking(2)
-                        .foregroundStyle(brass)
+                        .foregroundStyle(Color(red: 0.20, green: 0.24, blue: 0.29))
                 }
                 .padding(.top, 12)
 
@@ -377,7 +377,7 @@ struct BootQEMUPage: View {
                             }
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                         }
-                        Text("Image names are detected in app storage; the engine bridge is still required to start a real boot.")
+                        Text("BootROM, NOR and NAND are detected in app storage. QEMU must be linked to start the guest.")
                             .font(.system(size: 10))
                             .foregroundStyle(.white.opacity(0.45))
                     }
@@ -389,19 +389,32 @@ struct BootQEMUPage: View {
                             .font(.system(size: 15, weight: .bold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 13)
-                            .foregroundStyle(.white.opacity(0.4))
-                            .background(LinearGradient(colors: [Color(white: 0.28), Color(white: 0.13)], startPoint: .top, endPoint: .bottom))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.12), lineWidth: 1))
+                             .foregroundStyle(.white.opacity(fileStore.canBoot || fileStore.isRunning ? 1 : 0.42))
+                            .background(LinearGradient(
+                                colors: fileStore.canBoot || fileStore.isRunning
+                                    ? [Color(red: 0.36, green: 0.67, blue: 0.94), Color(red: 0.13, green: 0.42, blue: 0.78), Color(red: 0.06, green: 0.26, blue: 0.57)]
+                                    : [Color(white: 0.42), Color(white: 0.22)],
+                                startPoint: .top, endPoint: .bottom
+                            ))
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(alignment: .top) {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(LinearGradient(colors: [.white.opacity(0.32), .white.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+                                    .frame(height: 16)
+                                    .padding(.horizontal, 1)
+                                    .padding(.top, 1)
+                            }
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.35), lineWidth: 1))
+                            .shadow(color: .black.opacity(0.25), radius: 2, y: 2)
                     }
                     .buttonStyle(.plain).disabled(!fileStore.canBoot && !fileStore.isRunning)
                     Text(fileStore.status).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.45))
                 }
                 .padding(16).background(ClassicPanel())
 
-                Text("SKEUOMORPHIC UI • PREVIEW BUILD")
+                Text("320×480 SCREEN • CLASSIC UI")
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .tracking(1.2).foregroundStyle(.white.opacity(0.35))
+                    .tracking(1.2).foregroundStyle(Color(red: 0.30, green: 0.24, blue: 0.17).opacity(0.72))
             }
             .padding(.horizontal, 14).padding(.bottom, 18)
         }
