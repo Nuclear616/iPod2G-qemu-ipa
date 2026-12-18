@@ -77,7 +77,7 @@ jobs:
           CORE="upstream-qemu-ios/build/libqemu-arm-softmmu.fa"
           test -s "$CORE"
           file "$CORE"
-          xcrun lipo -verify_arch arm64 "$CORE"
+          xcrun lipo "$CORE" -verify_arch arm64
 
       - name: Collect build output and logs
         shell: bash
