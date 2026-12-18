@@ -97,7 +97,7 @@ cd "$QEMU_SOURCE"
   --cpu=aarch64 \
   --target-list=arm-softmmu \
   --extra-cflags="-include sys/mount.h -I$DEPS/include" \
-  --extra-ldflags="-L$DEPS/lib" \
+  --extra-ldflags="-L$DEPS/lib -lcrypto" \
   --disable-sdl --disable-gtk --disable-vnc --disable-cocoa \
   --disable-coreaudio --disable-curl --disable-slirp --disable-capstone \
   --disable-tools --disable-docs
