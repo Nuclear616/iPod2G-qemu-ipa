@@ -108,4 +108,11 @@ cp "$CORE" "$OUTPUT/"
 cp "$APP_SOURCE/Sources/QEMURuntime.h" "$OUTPUT/"
 cp "$APP_SOURCE/Sources/QEMURuntime.c" "$OUTPUT/"
 cp "$APP_SOURCE/$QEMU_SOURCE/config.log" "$OUTPUT/" 2>/dev/null || true
+
+clang -target arm64-apple-ios15.0 -isysroot "$SDK" -I"$APP_SOURCE/Sources" \
+  -c "$APP_SOURCE/Sources/QEMURuntime.c" -o "$OUTPUT/QEMURuntime.o"
+mapfile -t QEMU_ARCHIVES < <(find "$APP_SOURCE/$QEMU_SOURCE/build" -type f \( -name '*.a' -o -name '*.fa' \) | sort)
+test "${#QEMU_ARCHIVES[@]}" -gt 0
+xcrun libtool -static -o "$OUTPUT/libQEMURuntime.a" "$OUTPUT/QEMURuntime.o" "${QEMU_ARCHIVES[@]}"
+xcrun lipo "$OUTPUT/libQEMURuntime.a" -verify_arch arm64
 echo "Core, link probe, and iOS dependency libraries collected in $OUTPUT"
