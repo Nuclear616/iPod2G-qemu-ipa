@@ -61,13 +61,14 @@ jobs:
             --extra-cflags="-include sys/mount.h" \
             --target-list=arm-softmmu \
             --disable-sdl --disable-gtk --disable-vnc --disable-cocoa \
-            --disable-coreaudio --disable-slirp --disable-tools --disable-docs
+            --disable-coreaudio --disable-curl --disable-slirp \
+            --disable-tools --disable-docs
 
-      - name: Build experimental core
+      - name: Build linkable ARM core archive
         run: |
           set -euxo pipefail
           cd upstream-qemu-ios
-          ninja -C build
+          ninja -C build libqemu-arm-softmmu.fa
 
       - name: Collect build output and logs
         if: always()
@@ -75,7 +76,7 @@ jobs:
           mkdir -p build-output
           cp upstream-qemu-ios/config.log build-output/ 2>/dev/null || true
           cp upstream-qemu-ios/build/meson-logs/meson-log.txt build-output/ 2>/dev/null || true
-          find upstream-qemu-ios/build -type f \( -name '*.a' -o -name '*.fa' -o -name '*.dylib' -o -name 'qemu-system-*' \) -print -exec cp --parents {} build-output/ \; 2>/dev/null || true
+          find upstream-qemu-ios/build -type f \( -name '*.a' -o -name '*.fa' \) -print -exec cp --parents {} build-output/ \; 2>/dev/null || true
 
       - name: Upload experimental core or diagnostics
         if: always()
