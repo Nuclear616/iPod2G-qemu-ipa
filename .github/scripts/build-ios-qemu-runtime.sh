@@ -66,7 +66,7 @@ PY
 
 (
   cd "$UTM_SOURCE/scripts"
-  NCPU="${NCPU:-4}" ./build_ios_qemu_deps.sh -p ios -a arm64 -q "$APP_SOURCE/$QEMU_SOURCE"
+  NCPU="${NCPU:-4}" bash ./build_ios_qemu_deps.sh -p ios -a arm64 -q "$APP_SOURCE/$QEMU_SOURCE"
 )
 
 DEPS="$UTM_SOURCE/scripts/sysroot-iOS-arm64"
