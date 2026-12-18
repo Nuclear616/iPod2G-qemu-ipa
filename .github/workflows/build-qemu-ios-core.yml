@@ -1,0 +1,87 @@
+name: Experimental iOS QEMU Core
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [work/ios-qemu-runtime]
+    paths:
+      - ".github/workflows/build-qemu-ios-core.yml"
+      - "QEMU_IOS_CORE_BUILD.md"
+
+permissions:
+  contents: read
+
+jobs:
+  cross-build:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout app repository
+        uses: actions/checkout@v4
+
+      - name: Select iPhoneOS SDK and toolchain
+        run: |
+          xcode-select -p
+          xcrun --sdk iphoneos --show-sdk-path
+          clang --version
+          meson --version || true
+          ninja --version
+
+      - name: Checkout upstream QEMU-iOS device implementation
+        uses: actions/checkout@v4
+        with:
+          repository: devos50/qemu-ios
+          ref: ipod_touch_2g
+          path: upstream-qemu-ios
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: brew install glib pixman pkg-config ninja meson
+
+      - name: Configure experimental iOS ARM64 target
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          cat > ios-arm64.ini <<EOF
+          [binaries]
+          c = ['clang', '-target', 'arm64-apple-ios17.0', '-isysroot', '$SDK']
+          cpp = ['clang++', '-target', 'arm64-apple-ios17.0', '-isysroot', '$SDK']
+          ar = 'ar'
+          strip = 'strip'
+          [host_machine]
+          system = 'darwin'
+          cpu_family = 'aarch64'
+          cpu = 'arm64'
+          endian = 'little'
+          [properties]
+          needs_exe_wrapper = true
+          EOF
+          cd upstream-qemu-ios
+          ./configure --cross-file ../ios-arm64.ini \
+            --target-list=arm-softmmu \
+            --disable-sdl --disable-gtk --disable-vnc --disable-cocoa \
+            --disable-slirp --disable-tools --disable-docs
+
+      - name: Build experimental core
+        run: |
+          set -euxo pipefail
+          cd upstream-qemu-ios
+          ninja -C build
+
+      - name: Collect build output and logs
+        if: always()
+        run: |
+          mkdir -p build-output
+          cp upstream-qemu-ios/config.log build-output/ 2>/dev/null || true
+          cp upstream-qemu-ios/build/meson-logs/meson-log.txt build-output/ 2>/dev/null || true
+          find upstream-qemu-ios/build -type f \( -name '*.a' -o -name '*.dylib' -o -name 'qemu-system-*' \) -print -exec cp --parents {} build-output/ \; 2>/dev/null || true
+
+      - name: Upload experimental core or diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-ios-arm64-experimental
+          path: build-output/
+          if-no-files-found: warn
+          retention-days: 14
