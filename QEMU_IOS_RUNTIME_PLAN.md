@@ -22,7 +22,7 @@ The NAND generator defines four chip enables with 4096 blocks each, 128 pages pe
 ## Required integration layers
 
 1. **Build and package**: cross-compile the ARM softmmu core for iOS arm64, verify its archive architecture, and collect all required archives. The core archive now builds in Actions; it has not yet been linked into the IPA.
-2. **Engine bridge**: add a narrow C ABI/header and link QEMU plus iOS-built third-party dependencies into the Xcode target.
+2. **Engine bridge**: a narrow C ABI and threaded start/stop bridge now exist, and the Swift boot controls call them. Link QEMU plus iOS-built third-party dependencies into the Xcode target before enabling boot.
 3. **Machine boot configuration**: initialize the upstream N72AP machine with version-specific firmware paths for each imported BootROM, NOR and NAND set.
 4. **Persistent storage**: copy user-selected image files/directories into the app container, show used/free space, estimate NAND growth, and stop imports before the device runs out of space.
 5. **Display and input**: render QEMU framebuffer updates in UIKit/SwiftUI and map touch events to emulated input.
@@ -34,10 +34,10 @@ The NAND generator defines four chip enables with 4096 blocks each, 128 pages pe
 
 ## Current status
 
-- Swift emulator UI: three tabs exist; Boot remains intentionally disabled.
+- Swift emulator UI: three tabs exist; imported image names are detected and Boot/Stop call the native bridge. Boot stays disabled while QEMU entry points are absent.
 - iOS arm64 QEMU core archive: builds in GitHub Actions, passes an arm64 archive check and is included in a 51 MB workflow artifact; it is not yet linked into the app.
 - App file imports: copied into persistent app storage, with a free-space check that reserves the 8 GiB NAND capacity and headroom. The IPA workflow built successfully after this change.
-- N72AP firmware/NAND mapping and boot bridge: not implemented in the app.
+- Native bridge: C start/stop entry points and the Swift call path compile in CI. The QEMU core archive and iOS-compatible third-party libraries are not linked into the IPA, so the app still cannot boot.
 - Persistent imports and storage preflight: implemented and build-checked; device-level large-file behavior still needs validation.
 - Wi-Fi scan/join: unsupported upstream and not implemented.
 - Jailbreak base: candidate shell/SSH filesystem exists upstream; not yet verified through this app.
