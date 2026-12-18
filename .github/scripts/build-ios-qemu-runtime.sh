@@ -52,7 +52,7 @@ source = re.sub(
     build $FFI_SRC
     build $ICONV_SRC
     gl_cv_onwards_func_strchrnul=future build $GETTEXT_SRC --disable-java
-    meson_build $GLIB_SRC -Dtests=false -Ddtrace=disabled
+    meson_build $GLIB_SRC -Dtests=false -Ddtrace=disabled -Ddefault_library=static
     build $PIXMAN_SRC
     build_openssl $OPENSSL_SRC
 }""",
