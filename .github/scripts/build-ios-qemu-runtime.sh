@@ -102,12 +102,12 @@ cd "$QEMU_SOURCE"
   --disable-coreaudio --disable-curl --disable-slirp --disable-capstone \
   --disable-tools --disable-docs
 
-ninja -C build qemu-system-arm
+ninja -C build qemu-system-arm-unsigned
 ninja -C build -t commands qemu-system-arm > "$OUTPUT/qemu-link-commands.txt"
 CORE="$QEMU_SOURCE/build/libqemu-arm-softmmu.fa"
 test -s "$CORE"
 xcrun lipo "$CORE" -verify_arch arm64
-file "$QEMU_SOURCE/build/arm-softmmu/qemu-system-arm"
+file "$QEMU_SOURCE/build/arm-softmmu/qemu-system-arm-unsigned"
 
 mkdir -p "$OUTPUT/qemu-archives" "$OUTPUT/ios-dependencies"
 find "$QEMU_SOURCE/build" -type f \( -name '*.a' -o -name '*.fa' \) -print0 |
