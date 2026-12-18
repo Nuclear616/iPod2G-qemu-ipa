@@ -15,6 +15,20 @@ import pathlib, re, sys
 source = pathlib.Path(sys.argv[1]).read_text()
 target = pathlib.Path(sys.argv[2])
 source = re.sub(
+    r"check_env \(\) \{.*?\n\}",
+    """check_env () {
+    for program in brew python3 meson cmake msgfmt glib-mkenums glib-compile-resources xcrun otool install_name_tool bison; do
+        command -v "$program" >/dev/null 2>&1 || { echo "Required build tool missing: $program" >&2; exit 1; }
+    done
+    for module in six pyparsing distutils yaml distlib mako; do
+        python_module_test "$module" >/dev/null 2>&1 || { echo "Required Python module missing: $module" >&2; exit 1; }
+    done
+}""",
+    source,
+    count=1,
+    flags=re.S,
+)
+source = re.sub(
     r"download_all \(\) \{.*?\n\}",
     """download_all () {
     [ -d "$BUILD_DIR" ] || mkdir -p "$BUILD_DIR"
