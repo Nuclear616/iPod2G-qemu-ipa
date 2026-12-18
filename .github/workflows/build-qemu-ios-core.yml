@@ -24,7 +24,6 @@ jobs:
           xcode-select -p
           xcrun --sdk iphoneos --show-sdk-path
           clang --version
-          meson --version || true
           ninja --version
 
       - name: Checkout upstream QEMU-iOS device implementation
@@ -33,7 +32,9 @@ jobs:
           repository: devos50/qemu-ios
           ref: ipod_touch_2g
           path: upstream-qemu-ios
-          submodules: recursive
+          # QEMU's recursive ROM submodules include stale optional URLs that
+          # fail checkout even when they are not needed for the ARM system target.
+          submodules: false
 
       - name: Install build dependencies
         run: brew install glib pixman pkg-config ninja meson
