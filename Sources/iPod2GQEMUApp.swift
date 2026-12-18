@@ -15,8 +15,144 @@ struct iPod2GQEMUApp: App {
 }
 
 final class QEMUFileStore: ObservableObject {
-    @Published var files: [URL] = []
+    @Published private(set) var files: [URL] = []
     @Published var status = "Engine not connected"
+    @Published private(set) var availableStorage = "Checking…"
+
+    private var storageDirectory: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("QEMUFiles", isDirectory: true)
+    }
+
+    private let rawNANDCapacity = Int64(8) * 1024 * 1024 * 1024
+    private let storageHeadroom = Int64(512) * 1024 * 1024
+
+    init() {
+        try? FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+        reloadFiles()
+        refreshAvailableStorage()
+    }
+
+    func importFiles(_ sources: [URL]) {
+        DispatchQueue.main.async { self.status = "Checking available storage…" }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let fileManager = FileManager.default
+            var imported: [URL] = []
+            var failures: [String] = []
+
+            for source in sources {
+                let hasScopedAccess = source.startAccessingSecurityScopedResource()
+                defer {
+                    if hasScopedAccess {
+                        source.stopAccessingSecurityScopedResource()
+                    }
+                }
+
+                do {
+                    let sourceSize = try Self.sizeOfItem(at: source, fileManager: fileManager)
+                    let freeSpace = try Self.freeSpace(at: self.storageDirectory, fileManager: fileManager)
+                    let required = sourceSize + self.rawNANDCapacity + self.storageHeadroom
+                    guard freeSpace >= required else {
+                        let needed = ByteCountFormatter.string(fromByteCount: required, countStyle: .file)
+                        let available = ByteCountFormatter.string(fromByteCount: freeSpace, countStyle: .file)
+                        throw StorageError.insufficientSpace(needed: needed, available: available)
+                    }
+
+                    let destination = self.storageDirectory.appendingPathComponent(source.lastPathComponent, isDirectory: false)
+                    guard !fileManager.fileExists(atPath: destination.path) else {
+                        throw StorageError.duplicateFile(source.lastPathComponent)
+                    }
+                    try fileManager.copyItem(at: source, to: destination)
+                    imported.append(destination)
+                } catch {
+                    failures.append("\(source.lastPathComponent): \(error.localizedDescription)")
+                }
+            }
+
+            DispatchQueue.main.async {
+                self.files.append(contentsOf: imported)
+                self.files.sort { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
+                self.status = failures.isEmpty
+                    ? "\(imported.count) file(s) copied into app storage"
+                    : "\(imported.count) imported; " + failures.joined(separator: " • ")
+                self.refreshAvailableStorage()
+            }
+        }
+    }
+
+    func removeFile(at index: Int) {
+        guard files.indices.contains(index) else { return }
+        let file = files[index]
+        do {
+            try FileManager.default.removeItem(at: file)
+            files.remove(at: index)
+            status = "Removed \(file.lastPathComponent)"
+            refreshAvailableStorage()
+        } catch {
+            status = "Could not remove \(file.lastPathComponent): \(error.localizedDescription)"
+        }
+    }
+
+    private func reloadFiles() {
+        files = (try? FileManager.default.contentsOfDirectory(
+            at: storageDirectory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ))?.sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending } ?? []
+    }
+
+    private func refreshAvailableStorage() {
+        DispatchQueue.global(qos: .utility).async {
+            let free = (try? Self.freeSpace(at: self.storageDirectory, fileManager: .default)) ?? 0
+            let formatted = ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
+            DispatchQueue.main.async { self.availableStorage = formatted }
+        }
+    }
+
+    private static func freeSpace(at url: URL, fileManager: FileManager) throws -> Int64 {
+        let attributes = try fileManager.attributesOfFileSystem(forPath: url.path)
+        return (attributes[.systemFreeSize] as? NSNumber)?.int64Value ?? 0
+    }
+
+    private static func sizeOfItem(at url: URL, fileManager: FileManager) throws -> Int64 {
+        let values = try url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+        guard values.isDirectory == true else {
+            return Int64(values.fileSize ?? 0)
+        }
+
+        var total: Int64 = 0
+        guard let enumerator = fileManager.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            throw StorageError.cannotReadSize(url.lastPathComponent)
+        }
+        for case let child as URL in enumerator {
+            let childValues = try child.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+            if childValues.isDirectory != true {
+                total += Int64(childValues.fileSize ?? 0)
+            }
+        }
+        return total
+    }
+
+    private enum StorageError: LocalizedError {
+        case insufficientSpace(needed: String, available: String)
+        case duplicateFile(String)
+        case cannotReadSize(String)
+
+        var errorDescription: String? {
+            switch self {
+            case let .insufficientSpace(needed, available):
+                return "Need at least \(needed) free, including 8 GB for NAND growth and 512 MB headroom; \(available) is available."
+            case let .duplicateFile(name):
+                return "\(name) is already in the library."
+            case let .cannotReadSize(name):
+                return "Could not estimate the size of \(name)."
+            }
+        }
+    }
 }
 
 struct ClassicRootView: View {
@@ -199,6 +335,13 @@ struct QEMUFilesPage: View {
         ScrollView {
             VStack(spacing: 18) {
                 pageHeader("QEMU Files", subtitle: "FIRMWARE • DISKS • MACHINE IMAGES")
+                VStack(alignment: .leading, spacing: 8) {
+                    panelTitle("ON-DEVICE STORAGE", icon: "internaldrive.fill")
+                    infoRow("Available space", fileStore.availableStorage)
+                    infoRow("N72AP raw NAND", "8 GiB • about 7 GB usable")
+                    Text("Imported images are copied into the app. Keep at least 8 GB free for NAND writes.")
+                        .font(.system(size: 10)).foregroundStyle(.white.opacity(0.45))
+                }.padding(16).background(ClassicPanel())
                 VStack(alignment: .leading, spacing: 13) {
                     HStack {
                         panelTitle("IMPORTED FILES", icon: "externaldrive.fill")
@@ -226,8 +369,7 @@ struct QEMUFilesPage: View {
                                 }
                                 Spacer()
                                 Button {
-                                    fileStore.files.remove(at: index)
-                                    fileStore.status = "Removed \(url.lastPathComponent)"
+                                    fileStore.removeFile(at: index)
                                 } label: {
                                     Image(systemName: "trash.fill").font(.system(size: 12)).foregroundStyle(.red.opacity(0.8)).padding(8)
                                 }.buttonStyle(.plain)
@@ -255,8 +397,7 @@ struct QEMUFilesPage: View {
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.data, .item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
-                fileStore.files.append(contentsOf: urls)
-                fileStore.status = "\(fileStore.files.count) file(s) imported"
+                fileStore.importFiles(urls)
             case .failure(let error):
                 fileStore.status = "Import error: \(error.localizedDescription)"
             }
