@@ -34,6 +34,7 @@ static pthread_t qemu_thread;
 static atomic_int qemu_state = 0;
 static char *qemu_argv[16];
 static int qemu_argc;
+static char qemu_machine_argument[4096];
 
 static void set_error(char *buffer, unsigned long capacity, const char *message) {
     if (buffer && capacity) {
@@ -85,11 +86,10 @@ int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *
         "-display", "none",
         "-serial", "null"
     };
-    char machine[4096];
-    int written = snprintf(machine, sizeof(machine),
+    int written = snprintf(qemu_machine_argument, sizeof(qemu_machine_argument),
                           "iPod-Touch,bootrom=%s,nand=%s,nor=%s",
                           bootrom_path, nand_path, nor_path);
-    if (written < 0 || (size_t)written >= sizeof(machine)) {
+    if (written < 0 || (size_t)written >= sizeof(qemu_machine_argument)) {
         atomic_store(&qemu_state, 0);
         set_error(error_message, error_capacity, "The firmware folder paths are too long.");
         return -1;
@@ -99,7 +99,7 @@ int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *
     for (int i = 0; i < qemu_argc; ++i) {
         qemu_argv[i] = (char *)arguments[i];
     }
-    qemu_argv[2] = machine;
+    qemu_argv[2] = qemu_machine_argument;
     qemu_argv[qemu_argc] = NULL;
 
     int result = pthread_create(&qemu_thread, NULL, qemu_worker, NULL);
