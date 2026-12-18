@@ -60,7 +60,7 @@ jobs:
             --cpu=aarch64 \
             --target-list=arm-softmmu \
             --disable-sdl --disable-gtk --disable-vnc --disable-cocoa \
-            --disable-slirp --disable-tools --disable-docs
+            --disable-coreaudio --disable-slirp --disable-tools --disable-docs
 
       - name: Build experimental core
         run: |
