@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euxo pipefail
           DEPS="$PWD/build/qemu-runtime/ios-dependencies"
-          QEMU_LINK_FLAGS="-Wl,-export_dynamic -force_load $PWD/build/qemu-runtime/libQEMURuntime.a -L$DEPS -lglib-2.0 -lgobject-2.0 -lgmodule-2.0 -lgio-2.0 -lpixman-1 -lcrypto -lssl -lffi -liconv -lintl -lpcre2-8 -lz -lbz2 -lresolv -lm -framework Foundation -framework CoreFoundation -framework Security"
+          QEMU_LINK_FLAGS="-Wl,-export_dynamic -force_load $PWD/build/qemu-runtime/libQEMURuntime.a -L$DEPS -lglib-2.0 -lgobject-2.0 -lgmodule-2.0 -lgio-2.0 -lpixman-1 -lcrypto -lssl -lffi -liconv -lintl -lpcre2-8 -lz -lbz2 -lresolv -lm -framework Foundation -framework CoreFoundation -framework Security -framework IOKit -lutil"
           xcodebuild \
             -project iPod2GQEMU.xcodeproj \
             -scheme iPod2GQEMU \
