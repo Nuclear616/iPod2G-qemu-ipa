@@ -1,23 +1,41 @@
 # iOS QEMU Runtime Integration Plan
 
-This branch introduces `Sources/QEMURuntime.swift` as an app-facing lifecycle facade. It is intentionally honest about the current backend status: the macOS QEMU artifact is not an iOS library and cannot be loaded into the IPA.
+This branch targets an iPod touch 2G (N72AP) running iPhone OS 2.1.1. The user confirmed that 8 GiB raw NAND is enough for the first version. Do not claim a feature is working until it is exercised in the guest.
+
+## User requirements
+
+- Functional iPod touch 2G emulation, with honest Boot, Pause, Resume and Stop states.
+- Working Wi-Fi, including network discovery and joining a network.
+- A functional jailbreak and Cydia with an updated, verified certificate setup.
+- 8 GiB raw NAND capacity, with usable storage shown accurately after system and reserved areas.
+- Copy imported firmware/NAND into persistent app storage and check free space before large imports or NAND creation.
+
+## Upstream limits to address
+
+The upstream QEMU-iOS project can boot the N72AP to the home screen from a BootROM, NOR and NAND set. The iPod touch 2G Wi-Fi chip is a Broadcom BCM4325 on SDIO. Upstream work has initialized parts of the chip, but SSID scanning and association are not implemented, so Wi-Fi is not functional yet. Do not substitute a fake connected state.
+
+The upstream `qemu-ios-generate-nand` README describes an iPhone OS 2.1.1 filesystem image with SSH and Bash from Telesphoreo. This is a useful candidate jailbroken base, but Cydia itself and its present-day certificate behavior still need verification in the guest. The current app does not apply certificate updates.
+
+The NAND generator defines four chip enables with 4096 blocks each, 128 pages per block and 4096 data bytes per page: 8 GiB raw NAND before reserved blocks and system/data partitioning. The 16 GB layout is out of scope for the first version.
 
 ## Required integration layers
 
-1. **Cross-compile QEMU for iOS**: build upstream `devos50/qemu-ios` branch `ipod_touch_2g` for iOS device arm64 (and simulator separately if desired). Avoid desktop SDL frontends; use an iOS-native frontend.
-2. **Link engine**: expose a narrow C ABI/header from QEMU and link static libraries into the Xcode target. Configure the Xcode project so the engine is included in the IPA.
-3. **Machine boot configuration**: initialize the upstream iPod touch 2G/N72AP machine target; define CPU, RAM, machine arguments and firmware paths based on upstream supported options.
-4. **Firmware access**: copy user-selected BootROM, NOR, NAND and disk files into app sandbox storage, retain security-scoped access during import, and validate required images before boot.
-5. **Display bridge**: replace SDL windowing with a UIKit/SwiftUI-rendered framebuffer surface. Use a callback or shared pixel buffer to transfer frames to the UI.
-6. **Input**: map touch gestures and virtual hardware controls to QEMU input events.
-7. **Lifecycle and safety**: serialize start/pause/resume/stop operations; marshal callbacks to main queue; release QEMU resources and avoid blocking the UI thread.
-8. **Audio**: route QEMU audio through an iOS audio output implementation, configurable in Settings.
-9. **Validation**: build IPA on Actions, verify symbols and linked engine, then test boot with user's N72AP firmware set. Record actual boot outcome before enabling the Boot button.
+1. **Build and package**: cross-compile the ARM softmmu core for iOS arm64, verify its archive architecture, and collect all required archives. The core archive now builds in Actions; it has not yet been linked into the IPA.
+2. **Engine bridge**: add a narrow C ABI/header and link QEMU plus iOS-built third-party dependencies into the Xcode target.
+3. **Machine boot configuration**: initialize the upstream N72AP machine and pass its BootROM, NOR and NAND paths.
+4. **Persistent storage**: copy user-selected image files/directories into the app container, show used/free space, estimate NAND growth, and stop imports before the device runs out of space.
+5. **Display and input**: render QEMU framebuffer updates in UIKit/SwiftUI and map touch events to emulated input.
+6. **Wi-Fi**: implement BCM4325 SDIO behavior for scan, association and data transfer, then verify a guest network connection. A host-network tunnel alone does not meet the Wi-Fi requirement.
+7. **Jailbreak and Cydia**: boot and verify the 2.1.1 jailbreak base, then verify Cydia launches, refreshes a compatible repository, and validates certificates without disabling TLS checks globally.
+8. **Lifecycle and audio**: serialize start/pause/resume/stop, keep the UI responsive, release engine resources, and add an iOS audio output path.
+9. **Validation**: build the IPA and verify actual boot, 8 GiB NAND reporting, Wi-Fi scan/join, jailbreak access and Cydia certificate behavior before marking those features supported.
 
 ## Current status
 
-- Swift lifecycle facade: added.
-- Native iOS QEMU build and link: not done.
-- N72AP machine and firmware mapping: not done.
-- Framebuffer/input/audio bridge: not done.
-- Boot controls: should remain unavailable until backend integration is verified.
+- Swift emulator UI: three tabs exist; Boot remains intentionally disabled.
+- iOS arm64 QEMU core archive: builds in GitHub Actions and passes an arm64 archive check; it is not yet linked into the app.
+- N72AP firmware/NAND mapping and boot bridge: not implemented in the app.
+- Persistent imports and storage preflight: not implemented in the app.
+- Wi-Fi scan/join: unsupported upstream and not implemented.
+- Jailbreak base: candidate shell/SSH filesystem exists upstream; not yet verified through this app.
+- Cydia certificates: not implemented or verified.
