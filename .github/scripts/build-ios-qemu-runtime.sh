@@ -49,12 +49,12 @@ source = re.sub(
 source = re.sub(
     r"build_qemu_dependencies \(\) \{.*?\n\}",
     """build_qemu_dependencies () {
-    build $FFI_SRC
-    build $ICONV_SRC
-    gl_cv_onwards_func_strchrnul=future build $GETTEXT_SRC --disable-java
+    build $FFI_SRC --disable-shared --enable-static
+    build $ICONV_SRC --disable-shared --enable-static
+    gl_cv_onwards_func_strchrnul=future build $GETTEXT_SRC --disable-java --disable-shared --enable-static
     meson_build $GLIB_SRC -Dtests=false -Ddtrace=disabled -Ddefault_library=static
-    build $PIXMAN_SRC
-    build_openssl $OPENSSL_SRC
+    build $PIXMAN_SRC --disable-shared --enable-static
+    build_openssl $OPENSSL_SRC no-shared
 }""",
     source,
     count=1,
