@@ -1,5 +1,6 @@
 #include "QEMURuntime.h"
 
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -7,16 +8,27 @@
 #include <string.h>
 
 /*
- * These entry points are supplied by the linked QEMU softmmu runtime.
- * Weak imports let the app explain that the runtime is missing instead of
- * failing to launch when someone builds only the Swift shell.
+ * Resolve the QEMU entry points at runtime. This keeps shell-only app builds
+ * launchable while requiring the linked static runtime before Boot is enabled.
  */
-extern void qemu_init(int argc, char **argv) __attribute__((weak_import));
-extern int qemu_main_loop(void) __attribute__((weak_import));
-extern void qemu_cleanup(int status) __attribute__((weak_import));
-extern void qemu_system_shutdown_request(int reason) __attribute__((weak_import));
+typedef void (*qemu_init_fn)(int argc, char **argv);
+typedef int (*qemu_main_loop_fn)(void);
+typedef void (*qemu_cleanup_fn)(int status);
+typedef void (*qemu_shutdown_fn)(int reason);
+
+static qemu_init_fn engine_init;
+static qemu_main_loop_fn engine_main_loop;
+static qemu_cleanup_fn engine_cleanup;
+static qemu_shutdown_fn engine_shutdown;
 
 enum { QEMU_SHUTDOWN_HOST_QMP_QUIT = 2 };
+
+static void resolve_qemu_symbols(void) {
+    engine_init = (qemu_init_fn)dlsym(RTLD_DEFAULT, "qemu_init");
+    engine_main_loop = (qemu_main_loop_fn)dlsym(RTLD_DEFAULT, "qemu_main_loop");
+    engine_cleanup = (qemu_cleanup_fn)dlsym(RTLD_DEFAULT, "qemu_cleanup");
+    engine_shutdown = (qemu_shutdown_fn)dlsym(RTLD_DEFAULT, "qemu_system_shutdown_request");
+}
 
 static pthread_t qemu_thread;
 static atomic_int qemu_state = 0;
@@ -30,14 +42,15 @@ static void set_error(char *buffer, unsigned long capacity, const char *message)
 }
 
 bool qemu_ios_runtime_available(void) {
-    return qemu_init && qemu_main_loop && qemu_cleanup && qemu_system_shutdown_request;
+    resolve_qemu_symbols();
+    return engine_init && engine_main_loop && engine_cleanup && engine_shutdown;
 }
 
 static void *qemu_worker(void *unused) {
     (void)unused;
-    qemu_init(qemu_argc, qemu_argv);
-    int result = qemu_main_loop();
-    qemu_cleanup(result);
+    engine_init(qemu_argc, qemu_argv);
+    int result = engine_main_loop();
+    engine_cleanup(result);
     atomic_store(&qemu_state, 0);
     return NULL;
 }
@@ -108,7 +121,7 @@ int qemu_ios_stop(char *error_message, unsigned long error_capacity) {
         set_error(error_message, error_capacity, "QEMU is not running.");
         return -1;
     }
-    qemu_system_shutdown_request(QEMU_SHUTDOWN_HOST_QMP_QUIT);
+    engine_shutdown(QEMU_SHUTDOWN_HOST_QMP_QUIT);
     pthread_join(qemu_thread, NULL);
     set_error(error_message, error_capacity, "QEMU stopped.");
     return 0;
