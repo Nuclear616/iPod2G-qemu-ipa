@@ -1,37 +1,61 @@
 name: Build IPA
 
 on:
-  push:
-    branches: [main, work/ios-qemu-runtime]
-    paths:
-      - "Sources/**"
-      - "project.yml"
-      - ".github/workflows/build-ipa.yml"
-  workflow_dispatch:
+  workflow_run:
+    workflows: ["Build iOS QEMU Runtime"]
+    types: [completed]
+    branches: [work/ios-qemu-runtime]
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
   build:
+    if: github.event.workflow_run.conclusion == 'success'
     runs-on: macos-15
     steps:
-      - name: Checkout
+      - name: Checkout app repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+
+      - name: Download linked iOS QEMU runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: qemu-ios-arm64-runtime-experimental
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.workflow_run.id }}
+          path: build/qemu-runtime
+
       - name: Install XcodeGen
         run: brew install xcodegen
+
       - name: Generate Xcode project
         run: xcodegen generate
-      - name: Build app
+
+      - name: Show runtime libraries
         run: |
+          find build/qemu-runtime -maxdepth 2 -type f -print | sort
+          file build/qemu-runtime/libQEMURuntime.a
+
+      - name: Build app with linked QEMU runtime
+        shell: bash
+        run: |
+          set -euxo pipefail
+          DEPS="$PWD/build/qemu-runtime/ios-dependencies"
+          QEMU_LINK_FLAGS="-Wl,-export_dynamic -force_load $PWD/build/qemu-runtime/libQEMURuntime.a -L$DEPS -lglib-2.0 -lgobject-2.0 -lgmodule-2.0 -lpixman-1 -lcrypto -lssl -lffi -liconv -lintl -lpcre2-8 -lz -lbz2 -lm -framework Foundation -framework CoreFoundation -framework Security"
           xcodebuild \
             -project iPod2GQEMU.xcodeproj \
             -scheme iPod2GQEMU \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/DerivedData \
+            OTHER_LDFLAGS="$QEMU_LINK_FLAGS" \
             CODE_SIGNING_ALLOWED=NO \
             build
+
       - name: Package unsigned IPA
         run: |
           APP="build/DerivedData/Build/Products/Release-iphoneos/iPod2GQEMU.app"
@@ -40,10 +64,11 @@ jobs:
           cp -R "$APP" build/Payload/
           cd build
           zip -r iPod2GQEMU-unsigned.ipa Payload
-      - name: Upload IPA artifact
+
+      - name: Upload runtime-enabled IPA
         uses: actions/upload-artifact@v4
         with:
-          name: iPod2GQEMU-unsigned-ipa
+          name: iPod2GQEMU-runtime-unsigned-ipa
           path: build/iPod2GQEMU-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
