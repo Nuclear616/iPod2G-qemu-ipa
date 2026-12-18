@@ -37,7 +37,6 @@ source = re.sub(
     download $PKG_CONFIG_SRC
     download $FFI_SRC
     download $ICONV_SRC
-    download $GETTEXT_SRC
     download $GLIB_SRC
     download $PIXMAN_SRC
     download $OPENSSL_SRC
@@ -51,7 +50,6 @@ source = re.sub(
     """build_qemu_dependencies () {
     build $FFI_SRC --disable-shared --enable-static
     build $ICONV_SRC --disable-shared --enable-static
-    gl_cv_onwards_func_strchrnul=future build $GETTEXT_SRC --disable-java --disable-shared --enable-static
     meson_build $GLIB_SRC -Dtests=false -Ddtrace=disabled -Ddefault_library=static
     build $PIXMAN_SRC --disable-shared --enable-static
     build_openssl $OPENSSL_SRC no-shared
