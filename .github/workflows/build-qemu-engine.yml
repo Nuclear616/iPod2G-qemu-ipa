@@ -1,0 +1,64 @@
+name: Build QEMU-iOS engine (upstream macOS target)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-qemu-engine.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-qemu:
+    runs-on: macos-15
+    steps:
+      - name: Checkout app repository
+        uses: actions/checkout@v4
+
+      - name: Checkout upstream QEMU-iOS iPod touch 2G branch
+        uses: actions/checkout@v4
+        with:
+          repository: devos50/qemu-ios
+          ref: ipod_touch_2g
+          path: upstream/qemu-ios
+          submodules: recursive
+
+      - name: Install QEMU build dependencies
+        run: brew install glib ninja pixman pkg-config sdl2
+
+      - name: Configure upstream ARM system emulator
+        working-directory: upstream/qemu-ios
+        run: |
+          mkdir -p build
+          cd build
+          ../configure \
+            --enable-sdl \
+            --target-list=arm-softmmu \
+            --disable-capstone \
+            --disable-slirp \
+            --disable-werror \
+            --extra-cflags="-I$(brew --prefix openssl@3)/include" \
+            --extra-ldflags="-L$(brew --prefix openssl@3)/lib -lcrypto"
+
+      - name: Compile QEMU
+        working-directory: upstream/qemu-ios/build
+        run: make -j$(sysctl -n hw.ncpu)
+
+      - name: Stage engine and upstream licensing
+        run: |
+          mkdir -p build/qemu-engine
+          cp upstream/qemu-ios/build/arm-softmmu/qemu-system-arm build/qemu-engine/
+          cp upstream/qemu-ios/COPYING build/qemu-engine/
+          cp upstream/qemu-ios/COPYING.LIB build/qemu-engine/
+          cp upstream/qemu-ios/RUNNING.md build/qemu-engine/
+          printf "Upstream: https://github.com/devos50/qemu-ios\nBranch: ipod_touch_2g\n" > build/qemu-engine/UPSTREAM.txt
+
+      - name: Upload QEMU engine build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-ios-ipod-touch-2g-macos-engine
+          path: build/qemu-engine/
+          if-no-files-found: error
+          retention-days: 14
