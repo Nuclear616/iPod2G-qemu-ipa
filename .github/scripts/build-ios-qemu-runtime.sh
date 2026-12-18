@@ -105,7 +105,7 @@ cd "$QEMU_SOURCE"
 if ! ninja -C build qemu-system-arm-unsigned; then
   echo "Standalone QEMU link check failed; continuing to the app link check."
 fi
-CORE="$QEMU_SOURCE/build/libqemu-arm-softmmu.fa"
+CORE="$(find "$QEMU_SOURCE/build" -type f -name 'libqemu-arm-softmmu.fa' -print -quit)"
 test -s "$CORE"
 xcrun lipo "$CORE" -verify_arch arm64
 
