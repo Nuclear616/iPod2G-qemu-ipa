@@ -229,35 +229,98 @@ final class QEMUFileStore: ObservableObject {
 
 struct ClassicRootView: View {
     @State private var selectedTab = 0
+    private let pageWidth: CGFloat = 460
 
     var body: some View {
-        ZStack {
-            ClassicBackground()
-            TabView(selection: $selectedTab) {
-                BootQEMUPage()
-                    .tabItem { Label("Boot QEMU", systemImage: "power") }
-                    .tag(0)
-                QEMUFilesPage()
-                    .tabItem { Label("QEMU Files", systemImage: "folder.fill") }
-                    .tag(1)
-                QEMUSettingsPage()
-                    .tabItem { Label("Settings", systemImage: "gearshape.fill") }
-                    .tag(2)
+        VStack(spacing: 0) {
+            Group {
+                switch selectedTab {
+                case 1: QEMUFilesPage()
+                case 2: QEMUSettingsPage()
+                default: BootQEMUPage()
+                }
             }
-            .tint(Color(red: 0.83, green: 0.72, blue: 0.48))
+            .frame(maxWidth: pageWidth, maxHeight: .infinity)
+
+            ClassicTabBar(selection: $selectedTab)
+                .frame(maxWidth: pageWidth)
         }
+        .frame(maxWidth: pageWidth)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ClassicBackground().ignoresSafeArea())
+        .tint(Color(red: 0.16, green: 0.43, blue: 0.77))
     }
 }
 
 struct ClassicBackground: View {
     var body: some View {
-        LinearGradient(
-            colors: [Color(red: 0.19, green: 0.20, blue: 0.22),
-                     Color(red: 0.07, green: 0.08, blue: 0.09),
-                     Color(red: 0.13, green: 0.14, blue: 0.15)],
-            startPoint: .topLeading, endPoint: .bottomTrailing
-        )
+        ZStack {
+            Color(red: 0.84, green: 0.81, blue: 0.73)
+            Canvas { context, size in
+                for y in stride(from: CGFloat.zero, through: size.height, by: 4) {
+                    var line = Path()
+                    line.move(to: CGPoint(x: 0, y: y))
+                    line.addLine(to: CGPoint(x: size.width, y: y))
+                    context.stroke(line, with: .color(.white.opacity(0.14)), lineWidth: 0.6)
+                }
+                for x in stride(from: CGFloat.zero, through: size.width, by: 4) {
+                    var line = Path()
+                    line.move(to: CGPoint(x: x, y: 0))
+                    line.addLine(to: CGPoint(x: x, y: size.height))
+                    context.stroke(line, with: .color(Color.black.opacity(0.025)), lineWidth: 0.5)
+                }
+            }
+        }
         .ignoresSafeArea()
+    }
+}
+
+struct ClassicTabBar: View {
+    @Binding var selection: Int
+    private let items = [
+        ("Boot", "power"),
+        ("Files", "folder.fill"),
+        ("Settings", "gearshape.fill")
+    ]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(items.indices, id: \.self) { index in
+                Button {
+                    selection = index
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: items[index].1)
+                            .font(.system(size: 18, weight: .semibold))
+                            .symbolVariant(selection == index ? .fill : .none)
+                        Text(items[index].0)
+                            .font(.system(size: 10, weight: selection == index ? .bold : .medium))
+                    }
+                    .foregroundStyle(selection == index ? Color.white : Color.white.opacity(0.62))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 54)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 8)
+        .background {
+            LinearGradient(
+                colors: [Color(red: 0.27, green: 0.29, blue: 0.32),
+                         Color(red: 0.08, green: 0.09, blue: 0.11),
+                         Color(red: 0.02, green: 0.025, blue: 0.035)],
+                startPoint: .top, endPoint: .bottom
+            )
+            .overlay(alignment: .top) {
+                Rectangle().fill(LinearGradient(colors: [.white.opacity(0.58), .white.opacity(0.08)], startPoint: .top, endPoint: .bottom))
+                    .frame(height: 1)
+            }
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(Color.black.opacity(0.6)).frame(height: 1)
+            }
+            .ignoresSafeArea(edges: .bottom)
+        }
     }
 }
 
@@ -340,72 +403,131 @@ struct BootQEMUPage: View {
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .tracking(1.2).foregroundStyle(.white.opacity(0.35))
             }
-            .padding(.horizontal, 18).padding(.bottom, 24)
+            .padding(.horizontal, 14).padding(.bottom, 18)
         }
     }
 
     private var devicePreview: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 38)
-                .fill(LinearGradient(colors: [Color(white: 0.72), Color(white: 0.22), Color(white: 0.62)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .shadow(color: .black.opacity(0.75), radius: 14, y: 10)
-            RoundedRectangle(cornerRadius: 35)
-                .fill(LinearGradient(colors: [Color(white: 0.12), Color(white: 0.025), Color(white: 0.16)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                .padding(3)
-            VStack(spacing: 12) {
-                Capsule()
-                    .fill(LinearGradient(colors: [Color(white: 0.04), Color(white: 0.32), Color(white: 0.04)], startPoint: .top, endPoint: .bottom))
-                    .frame(width: 48, height: 5).padding(.top, 18)
-                ZStack {
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(LinearGradient(colors: [Color(red: 0.10, green: 0.28, blue: 0.56), Color(red: 0.18, green: 0.53, blue: 0.77), Color(red: 0.04, green: 0.16, blue: 0.38)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    VStack(spacing: 13) {
-                        HStack {
-                            Text("iPod").font(.system(size: 12, weight: .bold))
-                            Spacer(); Image(systemName: "wifi"); Image(systemName: "battery.100")
-                        }.foregroundStyle(.white).padding(.horizontal, 10).padding(.top, 8)
-                        Text("Welcome").font(.system(size: 22, weight: .light, design: .rounded)).foregroundStyle(.white)
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 10) {
-                            tile("Music", "music.note", [.pink, .red])
-                            tile("Photos", "photo", [.yellow, .orange])
-                            tile("Safari", "safari", [.cyan, .blue])
-                            tile("Videos", "play.rectangle.fill", [.indigo, .purple])
-                            tile("Settings", "gearshape.fill", [Color(white: 0.65), Color(white: 0.28)])
-                            tile("Notes", "note.text", [.yellow, .orange])
-                            tile("Clock", "clock.fill", [.white, Color(white: 0.7)])
-                            tile("More", "ellipsis", [.gray, Color(white: 0.25)])
-                        }.padding(.horizontal, 14)
-                        Spacer(minLength: 0)
-                        HStack(spacing: 5) {
-                            ForEach(0..<4, id: \.self) { i in
-                                Circle().fill(i == 0 ? .white : .white.opacity(0.35)).frame(width: 4, height: 4)
-                            }
-                        }.padding(.bottom, 9)
+        GeometryReader { geometry in
+            let deviceWidth = min(geometry.size.width - 20, 260)
+            let screenWidth = deviceWidth * 0.77
+            let screenHeight = screenWidth * 1.5
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 37)
+                    .fill(LinearGradient(
+                        colors: [Color(white: 0.91), Color(white: 0.48), Color(white: 0.82), Color(white: 0.32)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    ))
+                    .shadow(color: .black.opacity(0.42), radius: 12, y: 8)
+                RoundedRectangle(cornerRadius: 34)
+                    .fill(LinearGradient(colors: [Color(white: 0.16), Color(white: 0.025), Color(white: 0.13)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .padding(3)
+                VStack(spacing: 9) {
+                    Capsule()
+                        .fill(LinearGradient(colors: [Color.black, Color(white: 0.32), Color.black], startPoint: .top, endPoint: .bottom))
+                        .frame(width: 43, height: 5)
+                    Circle()
+                        .fill(Color(red: 0.025, green: 0.08, blue: 0.14))
+                        .frame(width: 7, height: 7)
+                        .overlay(Circle().stroke(.white.opacity(0.2), lineWidth: 0.6))
+                    springboardScreen
+                        .frame(width: screenWidth, height: screenHeight)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.7), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.7), radius: 4, y: 2)
+                    ZStack {
+                        Circle()
+                            .fill(LinearGradient(colors: [Color(white: 0.64), Color(white: 0.12), Color(white: 0.42)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 54, height: 54)
+                            .shadow(color: .black.opacity(0.7), radius: 3, y: 2)
+                        Circle().stroke(.white.opacity(0.28), lineWidth: 1).frame(width: 47, height: 47)
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(.white.opacity(0.7), lineWidth: 2)
+                            .frame(width: 14, height: 14)
+                            .shadow(color: .black.opacity(0.45), radius: 1, y: 1)
                     }
                 }
-                .frame(height: 260)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.4), lineWidth: 1))
-                .shadow(color: .black.opacity(0.6), radius: 4, y: 3).padding(.horizontal, 18)
-                ZStack {
-                    Circle().fill(LinearGradient(colors: [Color(white: 0.48), Color(white: 0.08), Color(white: 0.34)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                        .frame(width: 66, height: 66).shadow(color: .black.opacity(0.7), radius: 4, y: 3)
-                    Circle().stroke(.white.opacity(0.2), lineWidth: 1).frame(width: 58, height: 58)
-                    RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.55), lineWidth: 2).frame(width: 16, height: 16)
-                }.padding(.bottom, 16)
+                .padding(.vertical, 12)
             }
+            .frame(width: deviceWidth, height: deviceWidth * 1.58)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: 290).frame(height: 390).frame(maxWidth: .infinity)
+        .frame(height: 415)
+    }
+
+    private var springboardScreen: some View {
+        GeometryReader { geometry in
+            VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    Text("9:41").font(.system(size: 8, weight: .bold))
+                    Spacer()
+                    Image(systemName: "wifi").font(.system(size: 8, weight: .bold))
+                    Image(systemName: "battery.100").font(.system(size: 9, weight: .bold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .frame(height: 17)
+                .background(Color.black.opacity(0.18))
+
+                Text("iPod").font(.system(size: 8, weight: .semibold)).foregroundStyle(.white.opacity(0.92))
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 6)
+
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 7) {
+                    tile("Messages", "message.fill", [.green, Color(red: 0.05, green: 0.48, blue: 0.12)])
+                    tile("Calendar", "calendar", [.white, Color(red: 0.77, green: 0.14, blue: 0.12)])
+                    tile("Photos", "sun.max.fill", [.yellow, .orange])
+                    tile("YouTube", "play.rectangle.fill", [.red, Color(red: 0.48, green: 0.04, blue: 0.04)])
+                    tile("Stocks", "chart.xyaxis.line", [.blue, .black])
+                    tile("Maps", "map.fill", [.green, .blue])
+                    tile("Weather", "sun.max.fill", [.cyan, .blue])
+                    tile("Clock", "clock.fill", [.white, Color(white: 0.72)])
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 9)
+
+                Spacer(minLength: 2)
+
+                HStack(spacing: 5) {
+                    ForEach(0..<4, id: \.self) { index in
+                        Circle().fill(index == 0 ? .white : .white.opacity(0.46)).frame(width: 3, height: 3)
+                    }
+                }
+                .padding(.bottom, 5)
+
+                HStack(spacing: 7) {
+                    tile("Safari", "safari.fill", [.cyan, .blue])
+                    tile("Mail", "envelope.fill", [.blue, Color(red: 0.03, green: 0.2, blue: 0.55)])
+                    tile("Music", "music.note", [.pink, .red])
+                    tile("Videos", "play.fill", [.indigo, .purple])
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity)
+                .background(LinearGradient(colors: [.white.opacity(0.36), .white.opacity(0.14)], startPoint: .top, endPoint: .bottom))
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .background(LinearGradient(
+                colors: [Color(red: 0.12, green: 0.35, blue: 0.64), Color(red: 0.27, green: 0.60, blue: 0.79), Color(red: 0.06, green: 0.17, blue: 0.38)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            ))
+        }
     }
 
     private func tile(_ title: String, _ icon: String, _ colors: [Color]) -> some View {
-        VStack(spacing: 3) {
-            Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
-                .frame(width: 39, height: 39)
-                .background(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 9))
-                .overlay(RoundedRectangle(cornerRadius: 9).stroke(.white.opacity(0.45), lineWidth: 1))
-                .shadow(color: .black.opacity(0.4), radius: 2, y: 2)
-            Text(title).font(.system(size: 7, weight: .medium)).foregroundStyle(.white)
+        VStack(spacing: 2) {
+            Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 31, height: 31)
+                .background(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(alignment: .top) {
+                    RoundedRectangle(cornerRadius: 7).fill(LinearGradient(colors: [.white.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom)).frame(height: 13)
+                }
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(.white.opacity(0.62), lineWidth: 0.8))
+                .shadow(color: .black.opacity(0.48), radius: 2, y: 2)
+            Text(title).font(.system(size: 6, weight: .medium)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.7)
         }
+        .frame(maxWidth: .infinity)
     }
 
     private func panelHeader(_ title: String, icon: String) -> some View {
@@ -484,7 +606,7 @@ struct QEMUFilesPage: View {
                     infoRow("Disk images", "Storage media for emulated system")
                     infoRow("Other files", "Imported and listed; engine support depends on format")
                 }.padding(16).background(ClassicPanel())
-            }.padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 24)
+            }.padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 16)
         }
         .fileImporter(isPresented: $showingImporter, allowedContentTypes: [.data, .item], allowsMultipleSelection: true) { result in
             switch result {
@@ -572,10 +694,17 @@ struct QEMUSettingsPage: View {
 
 struct ClassicPanel: View {
     var body: some View {
-        RoundedRectangle(cornerRadius: 14)
-            .fill(LinearGradient(colors: [Color(white: 0.22), Color(white: 0.105)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.white.opacity(0.12), lineWidth: 1))
-            .shadow(color: .black.opacity(0.55), radius: 6, y: 4)
+        RoundedRectangle(cornerRadius: 12)
+            .fill(LinearGradient(
+                colors: [Color(red: 0.34, green: 0.23, blue: 0.17), Color(red: 0.19, green: 0.12, blue: 0.085), Color(red: 0.27, green: 0.18, blue: 0.13)],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            ))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.67, green: 0.48, blue: 0.28).opacity(0.72), lineWidth: 1)
+                    .padding(3)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.12), lineWidth: 0.6).padding(4))
+            }
+            .shadow(color: .black.opacity(0.24), radius: 3, y: 2)
     }
 }
 
@@ -583,12 +712,38 @@ struct ClassicPageHeader: View {
     let title: String
     let subtitle: String
     var body: some View {
-        VStack(spacing: 5) {
-            Text(title).font(.system(size: 26, weight: .bold, design: .rounded)).foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.8), radius: 2, y: 2)
-            Text(subtitle).font(.system(size: 10, weight: .bold, design: .monospaced)).tracking(2)
-                .foregroundStyle(Color(red: 0.78, green: 0.69, blue: 0.48))
+        VStack(spacing: 2) {
+            Text(title)
+                .font(.system(size: 19, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.45), radius: 1, y: 1)
+            Text(subtitle)
+                .font(.system(size: 7, weight: .bold, design: .monospaced))
+                .tracking(1.1)
+                .foregroundStyle(.white.opacity(0.84))
         }
+        .frame(maxWidth: .infinity)
+        .frame(height: 52)
+        .background {
+            LinearGradient(
+                colors: [Color(red: 0.39, green: 0.68, blue: 0.91),
+                         Color(red: 0.14, green: 0.42, blue: 0.75),
+                         Color(red: 0.07, green: 0.27, blue: 0.57)],
+                startPoint: .top, endPoint: .bottom
+            )
+            .overlay {
+                VStack(spacing: 3) {
+                    ForEach(0..<7, id: \.self) { _ in
+                        Rectangle().fill(.white.opacity(0.05)).frame(height: 0.5)
+                    }
+                }
+            }
+            .overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.7)).frame(height: 0.8) }
+            .overlay(alignment: .bottom) { Rectangle().fill(Color.black.opacity(0.4)).frame(height: 1) }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.black.opacity(0.28), lineWidth: 1))
+        .shadow(color: .black.opacity(0.2), radius: 2, y: 2)
     }
 }
 
