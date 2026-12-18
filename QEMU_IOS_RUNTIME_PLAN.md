@@ -5,14 +5,14 @@ This branch targets an iPod touch 2G (N72AP) running iPhone OS 2.1.1. The user c
 ## User requirements
 
 - Functional iPod touch 2G emulation, with honest Boot, Pause, Resume and Stop states.
-- Working Wi-Fi, including network discovery and joining a network.
+- Host-backed emulated Wi-Fi: the guest connects through a virtual access point and sends internet traffic over the host device's Wi-Fi connection.
 - A functional jailbreak and Cydia with an updated, verified certificate setup.
 - 8 GiB raw NAND capacity, with usable storage shown accurately after system and reserved areas.
 - Copy imported firmware/NAND into persistent app storage and check free space before large imports or NAND creation.
 
 ## Upstream limits to address
 
-The upstream QEMU-iOS project can boot the N72AP to the home screen from a BootROM, NOR and NAND set. The iPod touch 2G Wi-Fi chip is a Broadcom BCM4325 on SDIO. Upstream work has initialized parts of the chip, but SSID scanning and association are not implemented, so Wi-Fi is not functional yet. Do not substitute a fake connected state.
+The upstream QEMU-iOS project can boot the N72AP to the home screen from a BootROM, NOR and NAND set. The iPod touch 2G Wi-Fi chip is a Broadcom BCM4325 on SDIO. Upstream work has initialized parts of the chip, but SSID scanning, association and data transfer are incomplete. For this app, the guest should join a virtual access point backed by the host's active Wi-Fi connection; verify packets reach the internet before showing Wi-Fi as connected.
 
 The upstream `qemu-ios-generate-nand` README describes an iPhone OS 2.1.1 filesystem image with SSH and Bash from Telesphoreo. This is a useful candidate jailbroken base, but Cydia itself and its present-day certificate behavior still need verification in the guest. The current app does not apply certificate updates.
 
@@ -25,7 +25,7 @@ The NAND generator defines four chip enables with 4096 blocks each, 128 pages pe
 3. **Machine boot configuration**: initialize the upstream N72AP machine and pass its BootROM, NOR and NAND paths.
 4. **Persistent storage**: copy user-selected image files/directories into the app container, show used/free space, estimate NAND growth, and stop imports before the device runs out of space.
 5. **Display and input**: render QEMU framebuffer updates in UIKit/SwiftUI and map touch events to emulated input.
-6. **Wi-Fi**: implement BCM4325 SDIO behavior for scan, association and data transfer, then verify a guest network connection. A host-network tunnel alone does not meet the Wi-Fi requirement.
+6. **Wi-Fi**: implement guest-side virtual AP discovery/association and route guest packets through the host's active Wi-Fi interface. Verify DNS and internet traffic from inside the guest before showing Wi-Fi as connected.
 7. **Jailbreak and Cydia**: boot and verify the 2.1.1 jailbreak base, then verify Cydia launches, refreshes a compatible repository, and validates certificates without disabling TLS checks globally.
 8. **Lifecycle and audio**: serialize start/pause/resume/stop, keep the UI responsive, release engine resources, and add an iOS audio output path.
 9. **Validation**: build the IPA and verify actual boot, 8 GiB NAND reporting, Wi-Fi scan/join, jailbreak access and Cydia certificate behavior before marking those features supported.
@@ -33,9 +33,10 @@ The NAND generator defines four chip enables with 4096 blocks each, 128 pages pe
 ## Current status
 
 - Swift emulator UI: three tabs exist; Boot remains intentionally disabled.
-- iOS arm64 QEMU core archive: builds in GitHub Actions and passes an arm64 archive check; it is not yet linked into the app.
+- iOS arm64 QEMU core archive: builds in GitHub Actions, passes an arm64 archive check and is included in a 51 MB workflow artifact; it is not yet linked into the app.
+- App file imports: copied into persistent app storage, with a free-space check that reserves the 8 GiB NAND capacity and headroom. The IPA workflow built successfully after this change.
 - N72AP firmware/NAND mapping and boot bridge: not implemented in the app.
-- Persistent imports and storage preflight: not implemented in the app.
+- Persistent imports and storage preflight: implemented and build-checked; device-level large-file behavior still needs validation.
 - Wi-Fi scan/join: unsupported upstream and not implemented.
 - Jailbreak base: candidate shell/SSH filesystem exists upstream; not yet verified through this app.
 - Cydia certificates: not implemented or verified.
