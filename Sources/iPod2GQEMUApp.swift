@@ -27,6 +27,38 @@ final class QEMUFileStore: ObservableObject {
     private let rawNANDCapacity = Int64(8) * 1024 * 1024 * 1024
     private let storageHeadroom = Int64(512) * 1024 * 1024
 
+    var bootAssetStatus: [(name: String, found: Bool)] {
+        [
+            ("BootROM", containsAssetName(["bootrom", "s5l8720"])),
+            ("NOR", containsAssetName(["nor", "n72apnor"])),
+            ("NAND", containsAssetName(["nand", "n72apnand"]))
+        ]
+    }
+
+    private func containsAssetName(_ hints: [String]) -> Bool {
+        let candidates = files.flatMap { root -> [URL] in
+            var urls = [root]
+            if let enumerator = FileManager.default.enumerator(
+                at: root,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) {
+                urls.append(contentsOf: enumerator.compactMap { $0 as? URL })
+            }
+            return urls
+        }
+
+        return candidates.contains { candidate in
+            let normalizedName = candidate.lastPathComponent
+                .lowercased()
+                .filter { $0.isLetter || $0.isNumber }
+            return hints.contains { hint in
+                let normalizedHint = hint.filter { $0.isLetter || $0.isNumber }
+                return normalizedName == normalizedHint || normalizedName.contains(normalizedHint)
+            }
+        }
+    }
+
     init() {
         try? FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
         reloadFiles()
@@ -220,7 +252,7 @@ struct BootQEMUPage: View {
                         Image(systemName: "bolt.circle.fill").font(.system(size: 25)).foregroundStyle(.orange)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("QEMU ARM engine").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
-                            Text("iOS engine bridge and display wiring pending").font(.system(size: 11)).foregroundStyle(.white.opacity(0.55))
+                            Text("QEMU engine bridge is not linked yet").font(.system(size: 11)).foregroundStyle(.white.opacity(0.55))
                         }
                         Spacer()
                         Text("OFFLINE")
@@ -228,6 +260,22 @@ struct BootQEMUPage: View {
                             .foregroundStyle(.orange)
                             .padding(.horizontal, 8).padding(.vertical, 5)
                             .background(.orange.opacity(0.12), in: Capsule())
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(fileStore.bootAssetStatus, id: \.name) { item in
+                            HStack {
+                                Image(systemName: item.found ? "checkmark.circle.fill" : "circle")
+                                    .foregroundStyle(item.found ? .green : .white.opacity(0.35))
+                                Text(item.name).foregroundStyle(.white.opacity(0.75))
+                                Spacer()
+                                Text(item.found ? "IMPORTED" : "NEEDED")
+                                    .foregroundStyle(item.found ? .green : .white.opacity(0.4))
+                            }
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        }
+                        Text("Image names are detected in app storage; the engine bridge is still required to start a real boot.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.white.opacity(0.45))
                     }
                     Button {} label: {
                         Label("Boot iPod", systemImage: "power")
