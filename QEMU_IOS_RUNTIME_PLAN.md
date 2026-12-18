@@ -1,6 +1,6 @@
 # iOS QEMU Runtime Integration Plan
 
-This branch targets an iPod touch 2G (N72AP) running iPhone OS 2.1.1. The user confirmed that 8 GiB raw NAND is enough for the first version. Do not claim a feature is working until it is exercised in the guest.
+This branch targets an iPod touch 2G (N72AP) running iPhone OS 2.1.1 first. The user has 2.1.1 files now and is open to adding other iOS versions later when they have matching firmware files. Keep firmware handling version-aware so additional N72AP versions can be added without replacing the 2.1.1 baseline. Mark each version supported only after its own boot and feature checks. The user confirmed that 8 GiB raw NAND is enough for the first version. Do not claim a feature is working until it is exercised in the guest.
 
 ## User requirements
 
@@ -9,6 +9,7 @@ This branch targets an iPod touch 2G (N72AP) running iPhone OS 2.1.1. The user c
 - A functional jailbreak and Cydia with an updated, verified certificate setup.
 - 8 GiB raw NAND capacity, with usable storage shown accurately after system and reserved areas.
 - Copy imported firmware/NAND into persistent app storage and check free space before large imports or NAND creation.
+- Keep room to add more iPod touch 2G firmware versions after the user provides matching files; 2.1.1 is the only available set now.
 
 ## Upstream limits to address
 
@@ -22,13 +23,14 @@ The NAND generator defines four chip enables with 4096 blocks each, 128 pages pe
 
 1. **Build and package**: cross-compile the ARM softmmu core for iOS arm64, verify its archive architecture, and collect all required archives. The core archive now builds in Actions; it has not yet been linked into the IPA.
 2. **Engine bridge**: add a narrow C ABI/header and link QEMU plus iOS-built third-party dependencies into the Xcode target.
-3. **Machine boot configuration**: initialize the upstream N72AP machine and pass its BootROM, NOR and NAND paths.
+3. **Machine boot configuration**: initialize the upstream N72AP machine with version-specific firmware paths for each imported BootROM, NOR and NAND set.
 4. **Persistent storage**: copy user-selected image files/directories into the app container, show used/free space, estimate NAND growth, and stop imports before the device runs out of space.
 5. **Display and input**: render QEMU framebuffer updates in UIKit/SwiftUI and map touch events to emulated input.
 6. **Wi-Fi**: implement guest-side virtual AP discovery/association and route guest packets through the host's active Wi-Fi interface. Verify DNS and internet traffic from inside the guest before showing Wi-Fi as connected.
 7. **Jailbreak and Cydia**: boot and verify the 2.1.1 jailbreak base, then verify Cydia launches, refreshes a compatible repository, and validates certificates without disabling TLS checks globally.
 8. **Lifecycle and audio**: serialize start/pause/resume/stop, keep the UI responsive, release engine resources, and add an iOS audio output path.
-9. **Validation**: build the IPA and verify actual boot, 8 GiB NAND reporting, Wi-Fi scan/join, jailbreak access and Cydia certificate behavior before marking those features supported.
+9. **Additional firmware**: accept and identify later user-provided N72AP firmware sets, then validate each version before exposing it as supported.
+10. **Validation**: build the IPA and verify actual boot, 8 GiB NAND reporting, Wi-Fi scan/join, jailbreak access and Cydia certificate behavior before marking those features supported.
 
 ## Current status
 
@@ -40,3 +42,4 @@ The NAND generator defines four chip enables with 4096 blocks each, 128 pages pe
 - Wi-Fi scan/join: unsupported upstream and not implemented.
 - Jailbreak base: candidate shell/SSH filesystem exists upstream; not yet verified through this app.
 - Cydia certificates: not implemented or verified.
+- Additional firmware versions: not currently available; add support only after matching files are provided and tested.
