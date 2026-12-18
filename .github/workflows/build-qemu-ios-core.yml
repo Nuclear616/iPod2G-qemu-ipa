@@ -37,7 +37,7 @@ jobs:
           submodules: false
 
       - name: Install build dependencies
-        run: brew install glib pixman pkg-config ninja meson
+        run: brew install glib pixman openssl@3 pkg-config ninja meson
 
       - name: Set up supported Python
         uses: actions/setup-python@v5
@@ -52,13 +52,14 @@ jobs:
         run: |
           set -euxo pipefail
           SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
           cd upstream-qemu-ios
           ./configure \
             --cross-prefix= \
             --cc="clang -target arm64-apple-ios17.0 -isysroot $SDK" \
             --cxx="clang++ -target arm64-apple-ios17.0 -isysroot $SDK" \
             --cpu=aarch64 \
-            --extra-cflags="-include sys/mount.h" \
+            --extra-cflags="-include sys/mount.h -I$OPENSSL_PREFIX/include" \
             --target-list=arm-softmmu \
             --disable-sdl --disable-gtk --disable-vnc --disable-cocoa \
             --disable-coreaudio --disable-curl --disable-slirp \
