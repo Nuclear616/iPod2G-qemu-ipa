@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-QEMU_SOURCE="${1:?Pass the checked-out devos50/qemu-ios source directory}"
-UTM_SOURCE="${2:?Pass the checked-out UTM source directory}"
-APP_SOURCE="${3:-$PWD}"
+QEMU_SOURCE_INPUT="${1:?Pass the checked-out devos50/qemu-ios source directory}"
+UTM_SOURCE_INPUT="${2:?Pass the checked-out UTM source directory}"
+APP_SOURCE="$(cd "${3:-$PWD}" && pwd)"
+QEMU_SOURCE="$(cd "$QEMU_SOURCE_INPUT" && pwd)"
+UTM_SOURCE="$(cd "$APP_SOURCE/$UTM_SOURCE_INPUT" && pwd)"
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 OUTPUT="$PWD/build/qemu-runtime"
 mkdir -p "$OUTPUT"
@@ -80,7 +82,7 @@ PY
 
 (
   cd "$UTM_SOURCE/scripts"
-  NCPU="${NCPU:-4}" bash ./build_ios_qemu_deps.sh -p ios -a arm64 -q "$APP_SOURCE/$QEMU_SOURCE"
+  NCPU="${NCPU:-4}" bash ./build_ios_qemu_deps.sh -p ios -a arm64 -q "$QEMU_SOURCE"
 )
 
 DEPS="$UTM_SOURCE/scripts/sysroot-iOS-arm64"
@@ -89,7 +91,7 @@ export PKG_CONFIG_PATH="$DEPS/lib/pkgconfig"
 export PKG_CONFIG_LIBDIR="$DEPS/lib/pkgconfig"
 export PKG_CONFIG_ALLOW_CROSS=1
 
-cd "$APP_SOURCE/$QEMU_SOURCE"
+cd "$QEMU_SOURCE"
 ./configure \
   --cross-prefix= \
   --cc="clang -target arm64-apple-ios15.0 -isysroot $SDK" \
@@ -104,13 +106,13 @@ cd "$APP_SOURCE/$QEMU_SOURCE"
 
 ninja -C build qemu-system-arm
 ninja -C build -t commands qemu-system-arm > "$OUTPUT/qemu-link-commands.txt"
-CORE="$APP_SOURCE/$QEMU_SOURCE/build/libqemu-arm-softmmu.fa"
+CORE="$QEMU_SOURCE/build/libqemu-arm-softmmu.fa"
 test -s "$CORE"
 xcrun lipo "$CORE" -verify_arch arm64
-file "$APP_SOURCE/$QEMU_SOURCE/build/arm-softmmu/qemu-system-arm"
+file "$QEMU_SOURCE/build/arm-softmmu/qemu-system-arm"
 
 mkdir -p "$OUTPUT/qemu-archives" "$OUTPUT/ios-dependencies"
-find "$APP_SOURCE/$QEMU_SOURCE/build" -type f \( -name '*.a' -o -name '*.fa' \) -print0 |
+find "$QEMU_SOURCE/build" -type f \( -name '*.a' -o -name '*.fa' \) -print0 |
   while IFS= read -r -d '' archive; do
     cp "$archive" "$OUTPUT/qemu-archives/"
   done
@@ -121,11 +123,11 @@ find "$DEPS/lib" -maxdepth 1 -type f \( -name '*.a' -o -name '*.dylib' \) -print
 cp "$CORE" "$OUTPUT/"
 cp "$APP_SOURCE/Sources/QEMURuntime.h" "$OUTPUT/"
 cp "$APP_SOURCE/Sources/QEMURuntime.c" "$OUTPUT/"
-cp "$APP_SOURCE/$QEMU_SOURCE/config.log" "$OUTPUT/" 2>/dev/null || true
+cp "$QEMU_SOURCE/config.log" "$OUTPUT/" 2>/dev/null || true
 
 clang -target arm64-apple-ios15.0 -isysroot "$SDK" -I"$APP_SOURCE/Sources" \
   -c "$APP_SOURCE/Sources/QEMURuntime.c" -o "$OUTPUT/QEMURuntime.o"
-mapfile -t QEMU_ARCHIVES < <(find "$APP_SOURCE/$QEMU_SOURCE/build" -type f \( -name '*.a' -o -name '*.fa' \) | sort)
+mapfile -t QEMU_ARCHIVES < <(find "$QEMU_SOURCE/build" -type f \( -name '*.a' -o -name '*.fa' \) | sort)
 test "${#QEMU_ARCHIVES[@]}" -gt 0
 xcrun libtool -static -o "$OUTPUT/libQEMURuntime.a" "$OUTPUT/QEMURuntime.o" "${QEMU_ARCHIVES[@]}"
 xcrun lipo "$OUTPUT/libQEMURuntime.a" -verify_arch arm64
