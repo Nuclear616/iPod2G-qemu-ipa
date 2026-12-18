@@ -1,4 +1,4 @@
-name: Experimental iOS QEMU Core
+name: Build iOS QEMU Runtime
 
 on:
   workflow_dispatch:
@@ -6,7 +6,9 @@ on:
     branches: [work/ios-qemu-runtime]
     paths:
       - ".github/workflows/build-qemu-ios-core.yml"
-      - "QEMU_IOS_CORE_BUILD.md"
+      - ".github/scripts/build-ios-qemu-runtime.sh"
+      - "Sources/QEMURuntime.c"
+      - "Sources/QEMURuntime.h"
 
 permissions:
   contents: read
@@ -14,17 +16,10 @@ permissions:
 jobs:
   cross-build:
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Checkout app repository
         uses: actions/checkout@v4
-
-      - name: Select iPhoneOS SDK and toolchain
-        run: |
-          xcode-select -p
-          xcrun --sdk iphoneos --show-sdk-path
-          clang --version
-          ninja --version
 
       - name: Checkout upstream QEMU-iOS device implementation
         uses: actions/checkout@v4
@@ -32,12 +27,21 @@ jobs:
           repository: devos50/qemu-ios
           ref: ipod_touch_2g
           path: upstream-qemu-ios
-          # QEMU's recursive ROM submodules include stale optional URLs that
-          # fail checkout even when they are not needed for the ARM system target.
           submodules: false
 
-      - name: Install build dependencies
-        run: brew install glib pixman openssl@3 pkg-config ninja meson
+      - name: Checkout UTM iOS dependency build helpers
+        uses: actions/checkout@v4
+        with:
+          repository: utmapp/UTM
+          ref: 3d4b8d8cb1ce93a8b1a9610695c12487685f0c15
+          path: upstream-utm
+          sparse-checkout: |
+            patches/sources
+            scripts/build_dependencies.sh
+            scripts/fixup.sh
+
+      - name: Install iOS cross-build tools
+        run: brew install autoconf automake libtool meson ninja pkg-config gettext cmake
 
       - name: Set up supported Python
         uses: actions/setup-python@v5
@@ -47,64 +51,15 @@ jobs:
       - name: Install QEMU Python build helper
         run: python -m pip install --upgrade pip distlib
 
-      - name: Configure experimental iOS ARM64 target
-        shell: bash
+      - name: Build iOS QEMU core and dependency link probe
         run: |
-          set -euxo pipefail
-          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
-          cd upstream-qemu-ios
-          ./configure \
-            --cross-prefix= \
-            --cc="clang -target arm64-apple-ios17.0 -isysroot $SDK" \
-            --cxx="clang++ -target arm64-apple-ios17.0 -isysroot $SDK" \
-            --cpu=aarch64 \
-            --extra-cflags="-include sys/mount.h -I$OPENSSL_PREFIX/include" \
-            --target-list=arm-softmmu \
-            --disable-sdl --disable-gtk --disable-vnc --disable-cocoa \
-            --disable-coreaudio --disable-curl --disable-slirp \
-            --disable-tools --disable-docs
+          bash .github/scripts/build-ios-qemu-runtime.sh upstream-qemu-ios upstream-utm "$PWD"
 
-      - name: Build linkable ARM core archive
-        run: |
-          set -euxo pipefail
-          cd upstream-qemu-ios
-          ninja -C build libqemu-arm-softmmu.fa
-
-      - name: Verify core archive architecture
-        run: |
-          set -euxo pipefail
-          CORE="upstream-qemu-ios/build/libqemu-arm-softmmu.fa"
-          test -s "$CORE"
-          file "$CORE"
-          xcrun lipo "$CORE" -verify_arch arm64
-
-      - name: Collect build output and logs
-        shell: bash
-        if: always()
-        run: |
-          set -euo pipefail
-          mkdir -p build-output
-          cp upstream-qemu-ios/config.log build-output/ 2>/dev/null || true
-          cp upstream-qemu-ios/build/meson-logs/meson-log.txt build-output/ 2>/dev/null || true
-          if test -s upstream-qemu-ios/build/libqemu-arm-softmmu.fa; then
-            mkdir -p build-output/qemu-core
-            cp upstream-qemu-ios/build/libqemu-arm-softmmu.fa build-output/qemu-core/
-          fi
-          if test -d upstream-qemu-ios/build; then
-            find upstream-qemu-ios/build -type f \( -name '*.a' -o -name '*.fa' \) -print0 |
-              while IFS= read -r -d '' file; do
-                relative="${file#upstream-qemu-ios/build/}"
-                mkdir -p "build-output/qemu-dependencies/$(dirname "$relative")"
-                cp "$file" "build-output/qemu-dependencies/$relative"
-              done
-          fi
-
-      - name: Upload experimental core or diagnostics
+      - name: Upload iOS runtime build and link diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: qemu-ios-arm64-experimental
-          path: build-output/
+          name: qemu-ios-arm64-runtime-experimental
+          path: build/qemu-runtime/
           if-no-files-found: warn
           retention-days: 14
