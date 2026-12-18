@@ -39,6 +39,14 @@ jobs:
       - name: Install build dependencies
         run: brew install glib pixman pkg-config ninja meson
 
+      - name: Set up supported Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install QEMU Python build helper
+        run: python -m pip install --upgrade pip distlib
+
       - name: Configure experimental iOS ARM64 target
         shell: bash
         run: |
