@@ -2,13 +2,6 @@ name: Build iOS QEMU Runtime
 
 on:
   workflow_dispatch:
-  push:
-    branches: [work/ios-qemu-runtime]
-    paths:
-      - ".github/workflows/build-qemu-ios-core.yml"
-      - ".github/scripts/build-ios-qemu-runtime.sh"
-      - "Sources/QEMURuntime.c"
-      - "Sources/QEMURuntime.h"
 
 permissions:
   contents: read
