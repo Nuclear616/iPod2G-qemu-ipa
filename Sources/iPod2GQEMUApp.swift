@@ -262,7 +262,8 @@ struct BootQEMUPage: View {
                             .background(.orange.opacity(0.12), in: Capsule())
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(fileStore.bootAssetStatus, id: \.name) { item in
+                        ForEach(0..<fileStore.bootAssetStatus.count, id: \.self) { index in
+                            let item = fileStore.bootAssetStatus[index]
                             HStack {
                                 Image(systemName: item.found ? "checkmark.circle.fill" : "circle")
                                     .foregroundStyle(item.found ? .green : .white.opacity(0.35))
