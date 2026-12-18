@@ -1,46 +1,65 @@
-name: Build IPA
+name: Build IPA with iOS QEMU Runtime
 
 on:
-  workflow_run:
-    workflows: ["Build iOS QEMU Runtime"]
-    types: [completed]
-    branches: [work/ios-qemu-runtime]
+  push:
+    branches: [main, work/ios-qemu-runtime]
+    paths:
+      - "Sources/**"
+      - "project.yml"
+      - ".github/scripts/build-ios-qemu-runtime.sh"
+      - ".github/workflows/build-ipa.yml"
+      - ".github/workflows/build-qemu-ios-core.yml"
+  workflow_dispatch:
 
 permissions:
-  actions: read
   contents: read
 
 jobs:
   build:
-    if: github.event.workflow_run.conclusion == 'success'
     runs-on: macos-15
+    timeout-minutes: 180
     steps:
       - name: Checkout app repository
         uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
 
-      - name: Download linked iOS QEMU runtime
-        uses: actions/download-artifact@v4
+      - name: Checkout upstream QEMU-iOS device implementation
+        uses: actions/checkout@v4
         with:
-          name: qemu-ios-arm64-runtime-experimental
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          repository: ${{ github.repository }}
-          run-id: ${{ github.event.workflow_run.id }}
-          path: build/qemu-runtime
+          repository: devos50/qemu-ios
+          ref: ipod_touch_2g
+          path: upstream-qemu-ios
+          submodules: false
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Checkout UTM iOS dependency build helpers
+        uses: actions/checkout@v4
+        with:
+          repository: utmapp/UTM
+          ref: 3d4b8d8cb1ce93a8b1a9610695c12487685f0c15
+          path: upstream-utm
+          sparse-checkout: |
+            patches/sources
+            scripts/build_dependencies.sh
+            scripts/fixup.sh
+
+      - name: Install iOS cross-build tools
+        run: brew install autoconf automake libtool meson ninja pkg-config gettext cmake xcodegen
+
+      - name: Set up supported Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install QEMU Python build helper
+        run: python -m pip install --upgrade pip distlib
+
+      - name: Build QEMU ARM runtime and iOS dependencies
+        run: |
+          bash .github/scripts/build-ios-qemu-runtime.sh upstream-qemu-ios upstream-utm "$PWD"
 
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Show runtime libraries
-        run: |
-          find build/qemu-runtime -maxdepth 2 -type f -print | sort
-          file build/qemu-runtime/libQEMURuntime.a
-
-      - name: Build app with linked QEMU runtime
+      - name: Link the QEMU runtime into the iOS app
         shell: bash
         run: |
           set -euxo pipefail
@@ -64,6 +83,15 @@ jobs:
           cp -R "$APP" build/Payload/
           cd build
           zip -r iPod2GQEMU-unsigned.ipa Payload
+
+      - name: Upload iOS QEMU runtime archive
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-ios-arm64-runtime-experimental
+          path: build/qemu-runtime/
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Upload runtime-enabled IPA
         uses: actions/upload-artifact@v4
