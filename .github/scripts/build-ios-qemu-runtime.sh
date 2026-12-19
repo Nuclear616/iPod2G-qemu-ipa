@@ -127,7 +127,7 @@ cp "$APP_SOURCE/Sources/QEMURuntime.c" "$OUTPUT/"
 cp "$QEMU_SOURCE/config.log" "$OUTPUT/" 2>/dev/null || true
 
 QEMU_INPUTS=()
-while IFS= read -r input; do QEMU_INPUTS+=("$input"); done < <(find "$OUTPUT/qemu-archives" "$OUTPUT/qemu-object-files" -type f)
+while IFS= read -r input; do QEMU_INPUTS+=("$input"); done < <(find "$OUTPUT/qemu-object-files" -type f)
 test "${#QEMU_INPUTS[@]}" -gt 0
 xcrun libtool -static -o "$OUTPUT/libQEMURuntime.a" "${QEMU_INPUTS[@]}"
 xcrun lipo "$OUTPUT/libQEMURuntime.a" -verify_arch arm64
