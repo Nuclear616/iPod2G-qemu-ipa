@@ -383,7 +383,7 @@ struct BootQEMUPage: View {
                             .font(.system(size: 22)).foregroundStyle(fileStore.jitAvailable ? .green : .orange)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("StikJIT").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
-                            Text(fileStore.jitAvailable ? "SideStore JIT is active" : "Enable JIT for this app in SideStore")
+                            Text(fileStore.jitAvailable ? "SideStore debugger and JIT mapping detected" : "Enable JIT for this app in SideStore")
                                 .font(.system(size: 10)).foregroundStyle(.white.opacity(0.55))
                         }
                         Spacer()
