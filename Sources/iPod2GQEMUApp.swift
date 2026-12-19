@@ -17,6 +17,7 @@ struct iPod2GQEMUApp: App {
 final class QEMUFileStore: ObservableObject {
     @Published private(set) var files: [URL] = []
     @Published var status = "Engine not connected"
+    @Published var importProgress: Double? = nil
     @Published private(set) var availableStorage = "Checking…"
     @Published private(set) var isRunning = false
     @Published private(set) var jitAvailable = false
@@ -125,14 +126,14 @@ final class QEMUFileStore: ObservableObject {
     }
 
     func importFiles(_ sources: [URL]) {
-        DispatchQueue.main.async { self.status = "Checking available storage…" }
+        DispatchQueue.main.async { self.status = "Checking available storage…"; self.importProgress = 0 }
         DispatchQueue.global(qos: .utility).async {
             let fileManager = FileManager.default
             var imported: [URL] = []
             var failures: [String] = []
 
             for source in sources {
-                DispatchQueue.main.async { self.status = "Scanning \(source.lastPathComponent)…" }
+                DispatchQueue.main.async { self.status = "Scanning \(source.lastPathComponent)…"; self.importProgress = 0.02 }
                 let hasScopedAccess = source.startAccessingSecurityScopedResource()
                 defer {
                     if hasScopedAccess {
@@ -155,8 +156,11 @@ final class QEMUFileStore: ObservableObject {
                     guard !fileManager.fileExists(atPath: destination.path) else {
                         throw StorageError.duplicateFile(source.lastPathComponent)
                     }
-                    DispatchQueue.main.async { self.status = "Copying \(source.lastPathComponent)…" }
-                    try fileManager.copyItem(at: source, to: destination)
+                    DispatchQueue.main.async { self.status = "Copying \(source.lastPathComponent)…"; self.importProgress = 0.05 }
+                    try Self.copyItemWithProgress(source: source, destination: destination, totalBytes: max(sourceSize, 1), fileManager: fileManager) { copiedBytes in
+                        let fraction = min(1, Double(copiedBytes) / Double(max(sourceSize, 1)))
+                        DispatchQueue.main.async { self.importProgress = 0.05 + fraction * 0.94 }
+                    }
                     imported.append(destination)
                 } catch {
                     failures.append("\(source.lastPathComponent): \(error.localizedDescription)")
@@ -167,8 +171,9 @@ final class QEMUFileStore: ObservableObject {
                 self.files.append(contentsOf: imported)
                 self.files.sort { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
                 self.status = failures.isEmpty
-                    ? "\(imported.count) file(s) copied into app storage"
+                    ? "\(imported.count) item(s) copied into app storage"
                     : "\(imported.count) imported; " + failures.joined(separator: " • ")
+                self.importProgress = nil
                 self.refreshAvailableStorage()
             }
         }
@@ -200,6 +205,58 @@ final class QEMUFileStore: ObservableObject {
             let free = (try? Self.freeSpace(at: self.storageDirectory, fileManager: .default)) ?? 0
             let formatted = ByteCountFormatter.string(fromByteCount: free, countStyle: .file)
             DispatchQueue.main.async { self.availableStorage = formatted }
+        }
+    }
+
+    private static func copyItemWithProgress(source: URL, destination: URL, totalBytes: Int64, fileManager: FileManager, progress: (Int64) -> Void) throws {
+        let sourceValues = try source.resourceValues(forKeys: [.isDirectoryKey])
+        if sourceValues.isDirectory != true {
+            try copyFileInChunks(source: source, destination: destination, fileManager: fileManager) { copied in
+                progress(copied)
+            }
+            return
+        }
+
+        try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
+        guard let enumerator = fileManager.enumerator(at: source, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey], options: [.skipsHiddenFiles]) else {
+            throw StorageError.cannotReadSize(source.lastPathComponent)
+        }
+        var copiedBytes: Int64 = 0
+        for case let child as URL in enumerator {
+            let relativePath = child.path.replacingOccurrences(of: source.path + "/", with: "")
+            let target = destination.appendingPathComponent(relativePath)
+            let values = try child.resourceValues(forKeys: [.isDirectoryKey])
+            if values.isDirectory == true {
+                try fileManager.createDirectory(at: target, withIntermediateDirectories: true)
+            } else {
+                try copyFileInChunks(source: child, destination: target, fileManager: fileManager) { fileCopied in
+                    progress(copiedBytes + fileCopied)
+                }
+                let fileSize = (try? child.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+                copiedBytes += fileSize
+                progress(copiedBytes)
+            }
+        }
+    }
+
+    private static func copyFileInChunks(source: URL, destination: URL, fileManager: FileManager, progress: (Int64) -> Void) throws {
+        try fileManager.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard fileManager.createFile(atPath: destination.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let input = try FileHandle(forReadingFrom: source)
+        let output = try FileHandle(forWritingTo: destination)
+        defer {
+            try? input.close()
+            try? output.close()
+        }
+        var copied: Int64 = 0
+        while true {
+            let chunk = try input.read(upToCount: 8 * 1024 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            try output.write(contentsOf: chunk)
+            copied += Int64(chunk.count)
+            progress(copied)
         }
     }
 
@@ -529,6 +586,17 @@ struct QEMUFilesPage: View {
                             }
                             if index != fileStore.files.count - 1 { Divider().overlay(.white.opacity(0.08)) }
                         }
+                    }
+                    if let progress = fileStore.importProgress {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("IMPORT PROGRESS").font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(brass)
+                                Spacer()
+                                Text("\(Int(progress * 100))%").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundStyle(.white)
+                            }
+                            ProgressView(value: progress).tint(Color(red: 0.40, green: 0.72, blue: 0.96))
+                        }
+                        .padding(.vertical, 5)
                     }
                     Button { showingImporter = true } label: {
                         Label("Add files to library", systemImage: "folder.badge.plus")
