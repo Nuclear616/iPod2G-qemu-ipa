@@ -77,10 +77,15 @@ bool qemu_ios_stikjit_requires_universal(void) {
 }
 
 bool qemu_ios_jit_available(void) {
-#if defined(MAP_JIT)
     if (!qemu_ios_stikjit_debugger_attached()) {
         return false;
     }
+    /* On iOS 26+, the universal protocol prepares QEMU's RX region at boot.
+       A MAP_JIT probe is unrelated and can fail despite a valid debugger. */
+    if (qemu_ios_stikjit_requires_universal()) {
+        return true;
+    }
+#if defined(MAP_JIT)
     long page_size = sysconf(_SC_PAGESIZE);
     if (page_size <= 0) {
         return false;
@@ -102,14 +107,14 @@ bool qemu_ios_jit_available(void) {
 }
 
 __attribute__((naked, noinline, optnone))
-void *qemu_ios_stikjit_prepare_rx(void *address, size_t length) {
+void *JIT26PrepareRegion(void *address, size_t length) {
     __asm__ volatile("mov x16, #1\n"
                      "brk #0xf00d\n"
                      "ret\n");
 }
 
 __attribute__((naked, noinline, optnone))
-void qemu_ios_stikjit_detach(void) {
+void JIT26Detach(void) {
     __asm__ volatile("mov x16, #0\n"
                      "brk #0xf00d\n"
                      "ret\n");
