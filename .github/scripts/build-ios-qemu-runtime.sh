@@ -107,12 +107,16 @@ if ! ninja -C build qemu-system-arm-unsigned; then
 fi
 echo "QEMU ARM objects and libraries are ready for runtime packaging."
 
-mkdir -p "$OUTPUT/qemu-object-files" "$OUTPUT/ios-dependencies"
-find "$QEMU_SOURCE/build" -type f -name '*.o' -print0 |
+mkdir -p "$OUTPUT/qemu-archives" "$OUTPUT/qemu-object-files" "$OUTPUT/ios-dependencies"
+find "$QEMU_SOURCE/build" -type f -path '*/.fa.p/*.o' -print0 |
   while IFS= read -r -d '' object; do
     relative="${object#"$QEMU_SOURCE/build"/}"
     object_name="${relative//\//__}"
     cp "$object" "$OUTPUT/qemu-object-files/$object_name"
+  done
+find "$QEMU_SOURCE/build" -type f -name '*.a' -print0 |
+  while IFS= read -r -d '' archive; do
+    cp "$archive" "$OUTPUT/qemu-archives/"
   done
 find "$DEPS/lib" -maxdepth 1 -type f \( -name '*.a' -o -name '*.dylib' \) -print0 |
   while IFS= read -r -d '' library; do
@@ -122,11 +126,9 @@ cp "$APP_SOURCE/Sources/QEMURuntime.h" "$OUTPUT/"
 cp "$APP_SOURCE/Sources/QEMURuntime.c" "$OUTPUT/"
 cp "$QEMU_SOURCE/config.log" "$OUTPUT/" 2>/dev/null || true
 
-clang -target arm64-apple-ios15.0 -isysroot "$SDK" -I"$APP_SOURCE/Sources" \
-  -c "$APP_SOURCE/Sources/QEMURuntime.c" -o "$OUTPUT/QEMURuntime.o"
 QEMU_INPUTS=()
-while IFS= read -r input; do QEMU_INPUTS+=("$input"); done < <(find "$OUTPUT/qemu-object-files" -type f)
+while IFS= read -r input; do QEMU_INPUTS+=("$input"); done < <(find "$OUTPUT/qemu-archives" "$OUTPUT/qemu-object-files" -type f)
 test "${#QEMU_INPUTS[@]}" -gt 0
-xcrun libtool -static -o "$OUTPUT/libQEMURuntime.a" "$OUTPUT/QEMURuntime.o" "${QEMU_INPUTS[@]}"
+xcrun libtool -static -o "$OUTPUT/libQEMURuntime.a" "${QEMU_INPUTS[@]}"
 xcrun lipo "$OUTPUT/libQEMURuntime.a" -verify_arch arm64
 echo "Core, link probe, and iOS dependency libraries collected in $OUTPUT"
