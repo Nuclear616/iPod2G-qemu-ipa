@@ -153,7 +153,7 @@ int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *
         "qemu-system-arm",
         "-M", NULL,
         "-cpu", "max",
-        "-m", "2G",
+        "-m", "128M",
         "-d", "unimp",
         "-display", "none",
         "-serial", "null",
