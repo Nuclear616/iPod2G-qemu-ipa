@@ -149,7 +149,8 @@ final class QEMUFileStore: ObservableObject {
                         throw StorageError.insufficientSpace(needed: needed, available: available)
                     }
 
-                    let destination = self.storageDirectory.appendingPathComponent(source.lastPathComponent, isDirectory: false)
+                    let isDirectory = (try? source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                    let destination = self.storageDirectory.appendingPathComponent(source.lastPathComponent, isDirectory: isDirectory)
                     guard !fileManager.fileExists(atPath: destination.path) else {
                         throw StorageError.duplicateFile(source.lastPathComponent)
                     }
@@ -478,6 +479,7 @@ struct BootQEMUPage: View {
 struct QEMUFilesPage: View {
     @EnvironmentObject private var fileStore: QEMUFileStore
     @State private var showingImporter = false
+    @State private var showingFolderImporter = false
     private let brass = Color(red: 0.77, green: 0.65, blue: 0.39)
 
     var body: some View {
@@ -533,6 +535,13 @@ struct QEMUFilesPage: View {
                             .background(LinearGradient(colors: [Color(red: 0.24, green: 0.48, blue: 0.72), Color(red: 0.10, green: 0.25, blue: 0.44)], startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 10))
                             .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.25), lineWidth: 1))
                     }.buttonStyle(.plain)
+                    Button { showingFolderImporter = true } label: {
+                        Label("Add NAND folder", systemImage: "folder.badge.plus")
+                            .font(.system(size: 14, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
+                            .foregroundStyle(.white)
+                            .background(LinearGradient(colors: [Color(red: 0.42, green: 0.48, blue: 0.34), Color(red: 0.18, green: 0.29, blue: 0.17)], startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.25), lineWidth: 1))
+                    }.buttonStyle(.plain)
                 }.padding(16).background(ClassicPanel())
                 VStack(alignment: .leading, spacing: 8) {
                     panelTitle("SUPPORTED PURPOSES", icon: "info.circle.fill")
@@ -549,6 +558,14 @@ struct QEMUFilesPage: View {
                 fileStore.importFiles(urls)
             case .failure(let error):
                 fileStore.status = "Import error: \(error.localizedDescription)"
+            }
+        }
+        .fileImporter(isPresented: $showingFolderImporter, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                fileStore.importFiles(urls)
+            case .failure(let error):
+                fileStore.status = "Folder import error: \(error.localizedDescription)"
             }
         }
     }
