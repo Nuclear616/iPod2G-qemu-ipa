@@ -136,7 +136,7 @@ path.write_text(source)
 
 machine_path = path.parents[1] / "hw/arm/ipod_touch_2g.c"
 machine = machine_path.read_text()
-key_anchor = "static void ipod_touch_key_event(void *opaque, int keycode)\\n{"
+key_anchor = "static void ipod_touch_key_event(void *opaque, int keycode)\n{"
 if key_anchor not in machine:
     raise SystemExit("Could not find iPod key event handler")
 machine = machine.replace(
