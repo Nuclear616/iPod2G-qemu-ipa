@@ -30,12 +30,19 @@ final class QEMUFileStore: ObservableObject {
     private let rawNANDCapacity = Int64(8) * 1024 * 1024 * 1024
     private let storageHeadroom = Int64(512) * 1024 * 1024
 
-    var bootAssetStatus: [(name: String, found: Bool)] {
-        [
-            ("BootROM", locateAsset(["bootrom", "s5l8720"]) != nil),
-            ("NOR", locateAsset(["nor", "n72apnor"]) != nil),
-            ("NAND", locateAsset(["nand", "n72apnand"]) != nil)
-        ]
+    @Published private(set) var bootAssetStatus: [(name: String, found: Bool)] = [
+        ("BootROM", false), ("NOR", false), ("NAND", false)
+    ]
+
+    private func refreshBootAssetStatus() {
+        let bootromFound = locateAsset(["bootrom", "s5l8720"]) != nil
+        let norFound = locateAsset(["nor", "n72apnor"]) != nil
+        let nandFound = locateAsset(["nand", "n72apnand"]) != nil
+        DispatchQueue.main.async {
+            self.bootAssetStatus = [
+                ("BootROM", bootromFound), ("NOR", norFound), ("NAND", nandFound)
+            ]
+        }
     }
 
     var canBoot: Bool {
@@ -122,6 +129,7 @@ final class QEMUFileStore: ObservableObject {
     init() {
         try? FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
         reloadFiles()
+        refreshBootAssetStatus()
         refreshAvailableStorage()
     }
 
@@ -170,6 +178,7 @@ final class QEMUFileStore: ObservableObject {
             DispatchQueue.main.async {
                 self.files.append(contentsOf: imported)
                 self.files.sort { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending }
+                self.refreshBootAssetStatus()
                 self.status = failures.isEmpty
                     ? "\(imported.count) item(s) copied into app storage"
                     : "\(imported.count) imported; " + failures.joined(separator: " • ")
@@ -185,6 +194,7 @@ final class QEMUFileStore: ObservableObject {
         do {
             try FileManager.default.removeItem(at: file)
             files.remove(at: index)
+            refreshBootAssetStatus()
             status = "Removed \(file.lastPathComponent)"
             refreshAvailableStorage()
         } catch {
