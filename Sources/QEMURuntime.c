@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -36,7 +37,8 @@ static void resolve_qemu_symbols(void) {
 
 static pthread_t qemu_thread;
 static atomic_int qemu_state = 0;
-static char *qemu_argv[16];
+static char *qemu_argv[20];
+static char qemu_log_path[4096];
 static int qemu_argc;
 static char qemu_machine_argument[4096];
 
@@ -143,6 +145,19 @@ int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *
         set_error(error_message, error_capacity, "BootROM, NAND, and NOR paths are required.");
         return -1;
     }
+    struct stat path_info;
+    if (stat(bootrom_path, &path_info) != 0 || !S_ISREG(path_info.st_mode)) {
+        set_error(error_message, error_capacity, "BootROM path is missing or is not a file.");
+        return -1;
+    }
+    if (stat(nor_path, &path_info) != 0 || !S_ISREG(path_info.st_mode)) {
+        set_error(error_message, error_capacity, "NOR path is missing or is not a file.");
+        return -1;
+    }
+    if (stat(nand_path, &path_info) != 0 || !S_ISDIR(path_info.st_mode)) {
+        set_error(error_message, error_capacity, "NAND must be an extracted folder; QEMU cannot boot a single NAND file.");
+        return -1;
+    }
     if (strchr(bootrom_path, ',') || strchr(nand_path, ',') || strchr(nor_path, ',')) {
         set_error(error_message, error_capacity, "Image paths containing commas are not supported.");
         return -1;
@@ -154,6 +169,15 @@ int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *
         return -1;
     }
 
+    const char *home_path = getenv("HOME");
+    if (!home_path || snprintf(qemu_log_path, sizeof(qemu_log_path),
+                               "%s/Documents/QEMUFiles/qemu.log", home_path) >=
+                      (int)sizeof(qemu_log_path)) {
+        atomic_store(&qemu_state, 0);
+        set_error(error_message, error_capacity, "Could not create the QEMU log path.");
+        return -1;
+    }
+
     const char *arguments[] = {
         "qemu-system-arm",
         "-M", NULL,
@@ -162,7 +186,8 @@ int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *
         "-d", "unimp",
         "-display", "none",
         "-serial", "null",
-        "-accel", "tcg,split-wx=on,tb-size=64"
+        "-accel", "tcg,split-wx=on,tb-size=64",
+        "-D", qemu_log_path
     };
     int written = snprintf(qemu_machine_argument, sizeof(qemu_machine_argument),
                           "iPod-Touch,bootrom=%s,nand=%s,nor=%s",
