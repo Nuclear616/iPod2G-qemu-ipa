@@ -193,6 +193,7 @@ struct BootQEMUPage: View {
 struct QEMUFilesPage: View {
     @EnvironmentObject private var fileStore: QEMUFileStore
     @State private var showingImporter = false
+    @State private var showingFolderImporter = false
     private let brass = Color(red: 0.77, green: 0.65, blue: 0.39)
 
     var body: some View {
@@ -242,6 +243,13 @@ struct QEMUFilesPage: View {
                             .background(LinearGradient(colors: [Color(red: 0.24, green: 0.48, blue: 0.72), Color(red: 0.10, green: 0.25, blue: 0.44)], startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 10))
                             .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.25), lineWidth: 1))
                     }.buttonStyle(.plain)
+                    Button { showingFolderImporter = true } label: {
+                        Label("Add NAND folder", systemImage: "folder.fill")
+                            .font(.system(size: 14, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 12)
+                            .foregroundStyle(.white)
+                            .background(LinearGradient(colors: [Color(red: 0.34, green: 0.38, blue: 0.22), Color(red: 0.16, green: 0.22, blue: 0.12)], startPoint: .top, endPoint: .bottom), in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(.white.opacity(0.25), lineWidth: 1))
+                    }.buttonStyle(.plain)
                 }.padding(16).background(ClassicPanel())
                 VStack(alignment: .leading, spacing: 8) {
                     panelTitle("SUPPORTED PURPOSES", icon: "info.circle.fill")
@@ -259,6 +267,28 @@ struct QEMUFilesPage: View {
                 fileStore.status = "\(fileStore.files.count) file(s) imported"
             case .failure(let error):
                 fileStore.status = "Import error: \(error.localizedDescription)"
+            }
+        }
+        .fileImporter(isPresented: $showingFolderImporter, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
+            switch result {
+            case .success(let urls):
+                guard let sourceFolder = urls.first else { return }
+                let didAccess = sourceFolder.startAccessingSecurityScopedResource()
+                defer { if didAccess { sourceFolder.stopAccessingSecurityScopedResource() } }
+
+                do {
+                    let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                    let importsFolder = documents.appendingPathComponent("Imported NAND Folders", isDirectory: true)
+                    try FileManager.default.createDirectory(at: importsFolder, withIntermediateDirectories: true)
+                    let destination = importsFolder.appendingPathComponent("\(sourceFolder.lastPathComponent)-\(UUID().uuidString)", isDirectory: true)
+                    try FileManager.default.copyItem(at: sourceFolder, to: destination)
+                    fileStore.files.append(destination)
+                    fileStore.status = "Folder imported: \(sourceFolder.lastPathComponent)"
+                } catch {
+                    fileStore.status = "Folder import error: \(error.localizedDescription)"
+                }
+            case .failure(let error):
+                fileStore.status = "Folder import error: \(error.localizedDescription)"
             }
         }
     }
