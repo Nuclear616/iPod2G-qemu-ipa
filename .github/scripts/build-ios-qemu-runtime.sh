@@ -94,7 +94,7 @@ python3 - "$QEMU_SOURCE/tcg/region.c" <<'PY'
 import pathlib, sys
 path = pathlib.Path(sys.argv[1])
 source = path.read_text()
-marker = "#ifdef CONFIG_DARWIN\\n#include <mach/mach.h>\\n"
+marker = "#ifdef CONFIG_DARWIN\n#include <mach/mach.h>\n"
 declarations = """#ifdef CONFIG_DARWIN
 #include <mach/mach.h>
 #ifdef QEMU_STIKJIT
@@ -107,7 +107,7 @@ extern void qemu_ios_stikjit_detach(void);
 if marker not in source:
     raise SystemExit("Could not find Darwin JIT allocator declarations")
 source = source.replace(marker, declarations, 1)
-old = "    buf_rw = (mach_vm_address_t)region.start_aligned;\\n    buf_rx = 0;\\n"
+old = "    buf_rw = (mach_vm_address_t)region.start_aligned;\n    buf_rx = 0;\n"
 new = """    buf_rw = (mach_vm_address_t)region.start_aligned;
 #ifdef QEMU_STIKJIT
     if (qemu_ios_stikjit_requires_universal()) {
