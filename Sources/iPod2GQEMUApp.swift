@@ -19,6 +19,7 @@ final class QEMUFileStore: ObservableObject {
     @Published var status = "Engine not connected"
     @Published private(set) var availableStorage = "Checking…"
     @Published private(set) var isRunning = false
+    @Published private(set) var jitAvailable = false
 
     private var storageDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -37,10 +38,22 @@ final class QEMUFileStore: ObservableObject {
     }
 
     var canBoot: Bool {
-        qemu_ios_runtime_available() && bootAssetStatus.allSatisfy(\.found)
+        qemu_ios_runtime_available() && jitAvailable && bootAssetStatus.allSatisfy(\.found)
+    }
+
+    func refreshJITStatus() {
+        jitAvailable = qemu_ios_jit_available()
+        if !jitAvailable && !isRunning && qemu_ios_runtime_available() {
+            status = "Enable JIT for iPod2GQEMU in SideStore, then return here."
+        }
     }
 
     func startBoot() {
+        refreshJITStatus()
+        guard jitAvailable else {
+            status = "Enable JIT for iPod2GQEMU in SideStore, then return here."
+            return
+        }
         guard let bootrom = locateAsset(["bootrom", "s5l8720"]),
               let nand = locateAsset(["nand", "n72apnand"]),
               let nor = locateAsset(["nor", "n72apnor"]) else {
@@ -326,6 +339,7 @@ struct ClassicTabBar: View {
 
 struct BootQEMUPage: View {
     @EnvironmentObject private var fileStore: QEMUFileStore
+    @Environment(\.scenePhase) private var scenePhase
     private let brass = Color(red: 0.77, green: 0.65, blue: 0.39)
 
     var body: some View {
@@ -364,6 +378,19 @@ struct BootQEMUPage: View {
                             .padding(.horizontal, 8).padding(.vertical, 5)
                             .background((fileStore.isRunning ? Color.green : Color.orange).opacity(0.12), in: Capsule())
                     }
+                    HStack(spacing: 10) {
+                        Image(systemName: fileStore.jitAvailable ? "checkmark.circle.fill" : "bolt.slash.circle")
+                            .font(.system(size: 22)).foregroundStyle(fileStore.jitAvailable ? .green : .orange)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("StikJIT").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
+                            Text(fileStore.jitAvailable ? "SideStore JIT is active" : "Enable JIT for this app in SideStore")
+                                .font(.system(size: 10)).foregroundStyle(.white.opacity(0.55))
+                        }
+                        Spacer()
+                        Text(fileStore.jitAvailable ? "READY" : "NEEDED")
+                            .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                            .foregroundStyle(fileStore.jitAvailable ? .green : .orange)
+                    }
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(0..<fileStore.bootAssetStatus.count, id: \.self) { index in
                             let item = fileStore.bootAssetStatus[index]
@@ -377,7 +404,7 @@ struct BootQEMUPage: View {
                             }
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                         }
-                        Text("BootROM, NOR and NAND are detected in app storage. QEMU must be linked to start the guest.")
+                        Text("For iOS 27, enable this app’s JIT in your SideStore fork, then return here. QEMU uses StikJIT to prepare its translated code.")
                             .font(.system(size: 10))
                             .foregroundStyle(.white.opacity(0.45))
                     }
@@ -417,6 +444,10 @@ struct BootQEMUPage: View {
                     .tracking(1.2).foregroundStyle(Color(red: 0.30, green: 0.24, blue: 0.17).opacity(0.72))
             }
             .padding(.horizontal, 14).padding(.bottom, 18)
+        }
+        .onAppear { fileStore.refreshJITStatus() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { fileStore.refreshJITStatus() }
         }
     }
 
