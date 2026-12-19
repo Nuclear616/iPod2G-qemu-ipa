@@ -90,13 +90,58 @@ export PKG_CONFIG_LIBDIR="$DEPS/lib/pkgconfig"
 export PKG_CONFIG_ALLOW_CROSS=1
 
 cd "$QEMU_SOURCE"
+python3 - "$QEMU_SOURCE/tcg/region.c" <<'PY'
+import pathlib, sys
+path = pathlib.Path(sys.argv[1])
+source = path.read_text()
+marker = "#ifdef CONFIG_DARWIN\\n#include <mach/mach.h>\\n"
+declarations = """#ifdef CONFIG_DARWIN
+#include <mach/mach.h>
+#ifdef QEMU_STIKJIT
+extern bool qemu_ios_stikjit_requires_universal(void);
+extern bool qemu_ios_stikjit_debugger_attached(void);
+extern void *qemu_ios_stikjit_prepare_rx(void *, size_t);
+extern void qemu_ios_stikjit_detach(void);
+#endif
+"""
+if marker not in source:
+    raise SystemExit("Could not find Darwin JIT allocator declarations")
+source = source.replace(marker, declarations, 1)
+old = "    buf_rw = (mach_vm_address_t)region.start_aligned;\\n    buf_rx = 0;\\n"
+new = """    buf_rw = (mach_vm_address_t)region.start_aligned;
+#ifdef QEMU_STIKJIT
+    if (qemu_ios_stikjit_requires_universal()) {
+        if (!qemu_ios_stikjit_debugger_attached()) {
+            error_setg(errp, "StikJIT debugger is not attached");
+            munmap((void *)buf_rw, size);
+            return -1;
+        }
+        buf_rx = (mach_vm_address_t)qemu_ios_stikjit_prepare_rx((void *)buf_rw, size);
+        if (!buf_rx) {
+            error_setg(errp, "StikJIT could not prepare the QEMU JIT region");
+            munmap((void *)buf_rw, size);
+            return -1;
+        }
+        tcg_splitwx_diff = buf_rx - buf_rw;
+        qemu_ios_stikjit_detach();
+        return PROT_READ | PROT_WRITE;
+    }
+#endif
+    buf_rx = 0;
+"""
+if old not in source:
+    raise SystemExit("Could not find Darwin split-WX allocation point")
+source = source.replace(old, new, 1)
+path.write_text(source)
+PY
+
 ./configure \
   --cross-prefix= \
   --cc="clang -target arm64-apple-ios15.0 -isysroot $SDK" \
   --cxx="clang++ -target arm64-apple-ios15.0 -isysroot $SDK" \
   --cpu=aarch64 \
   --target-list=arm-softmmu \
-  --extra-cflags="-include sys/mount.h -I$DEPS/include" \
+  --extra-cflags="-include sys/mount.h -DQEMU_STIKJIT -I$DEPS/include" \
   --extra-ldflags="-L$DEPS/lib -lcrypto" \
   --disable-sdl --disable-gtk --disable-vnc --disable-cocoa \
   --disable-coreaudio --disable-curl --disable-slirp --disable-capstone \
