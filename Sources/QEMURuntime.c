@@ -6,6 +6,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/sysctl.h>
+#include <sys/types.h>
+#include <unistd.h>
 
 /*
  * Resolve the QEMU entry points at runtime. This keeps shell-only app builds
@@ -45,6 +49,70 @@ static void set_error(char *buffer, unsigned long capacity, const char *message)
 bool qemu_ios_runtime_available(void) {
     resolve_qemu_symbols();
     return engine_init && engine_main_loop && engine_cleanup && engine_shutdown;
+}
+
+static int qemu_ios_csops(pid_t pid, unsigned int operation, void *buffer, size_t size) {
+    typedef int (*csops_fn)(pid_t, unsigned int, void *, size_t);
+    csops_fn function = (csops_fn)dlsym(RTLD_DEFAULT, "csops");
+    return function ? function(pid, operation, buffer, size) : -1;
+}
+
+bool qemu_ios_stikjit_debugger_attached(void) {
+    uint32_t code_sign_flags = 0;
+    enum { QEMU_CS_OPS_STATUS = 0, QEMU_CS_DEBUGGED = 0x10000000 };
+    return qemu_ios_csops(getpid(), QEMU_CS_OPS_STATUS, &code_sign_flags,
+                          sizeof(code_sign_flags)) == 0 &&
+           (code_sign_flags & QEMU_CS_DEBUGGED) != 0;
+}
+
+bool qemu_ios_stikjit_requires_universal(void) {
+    char version[64] = {0};
+    size_t length = sizeof(version);
+    if (sysctlbyname("kern.osproductversion", version, &length, NULL, 0) != 0) {
+        return true;
+    }
+    char *end = NULL;
+    long major = strtol(version, &end, 10);
+    return end == version || major >= 26;
+}
+
+bool qemu_ios_jit_available(void) {
+#if defined(MAP_JIT)
+    if (!qemu_ios_stikjit_debugger_attached()) {
+        return false;
+    }
+    long page_size = sysconf(_SC_PAGESIZE);
+    if (page_size <= 0) {
+        return false;
+    }
+    void *page = mmap(NULL, (size_t)page_size, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+    if (page == MAP_FAILED) {
+        return false;
+    }
+    bool available = true;
+    if (!qemu_ios_stikjit_requires_universal()) {
+        available = mprotect(page, (size_t)page_size, PROT_READ | PROT_EXEC) == 0;
+    }
+    munmap(page, (size_t)page_size);
+    return available;
+#else
+    return false;
+#endif
+}
+
+__attribute__((naked, noinline, optnone))
+void *qemu_ios_stikjit_prepare_rx(void *address, size_t length) {
+    __asm__ volatile("mov x16, #1\n"
+                     "brk #0xf00d\n"
+                     "ret\n");
+}
+
+__attribute__((naked, noinline, optnone))
+void qemu_ios_stikjit_detach(void) {
+    __asm__ volatile("mov x16, #0\n"
+                     "brk #0xf00d\n"
+                     "ret\n");
 }
 
 static void *qemu_worker(void *unused) {
