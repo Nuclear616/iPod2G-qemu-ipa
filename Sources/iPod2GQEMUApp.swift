@@ -75,6 +75,12 @@ final class QEMUFileStore: ObservableObject {
         if result == 0 { isRunning = true }
     }
 
+    func pressHome() {
+        guard isRunning else { return }
+        qemu_ios_ipod_touch_home_button(true)
+        qemu_ios_ipod_touch_home_button(false)
+    }
+
     func stopBoot() {
         DispatchQueue.global(qos: .userInitiated).async {
             var errorBuffer = [CChar](repeating: 0, count: 512)
@@ -242,7 +248,7 @@ final class QEMUFileStore: ObservableObject {
 
 struct ClassicRootView: View {
     @State private var selectedTab = 0
-    private let pageWidth: CGFloat = 460
+    private let pageWidth: CGFloat = 560
 
     var body: some View {
         VStack(spacing: 0) {
@@ -345,23 +351,7 @@ struct BootQEMUPage: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-                VStack(spacing: 5) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "apple.logo")
-                            .foregroundStyle(LinearGradient(colors: [.white, Color(white: 0.58)], startPoint: .top, endPoint: .bottom))
-                        Text("iPod touch 2G")
-                            .font(.system(size: 26, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
-                            .shadow(color: .black.opacity(0.8), radius: 2, y: 2)
-                    }
-                    Text("N72AP • 320×480 • iOS 2.1.1")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .tracking(2)
-                        .foregroundStyle(Color(red: 0.20, green: 0.24, blue: 0.29))
-                }
-                .padding(.top, 12)
-
-                devicePreview
+                pageHeader("iPod touch 2G", subtitle: "N72AP • 320×480 • iOS 2.1.1")
 
                 VStack(alignment: .leading, spacing: 12) {
                     panelHeader("EMULATION STATUS", icon: "cpu.fill")
@@ -383,7 +373,7 @@ struct BootQEMUPage: View {
                             .font(.system(size: 22)).foregroundStyle(fileStore.jitAvailable ? .green : .orange)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("StikJIT").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
-                            Text(fileStore.jitAvailable ? "SideStore debugger and JIT mapping detected" : "Enable JIT for this app in SideStore")
+                            Text(fileStore.jitAvailable ? "Debugger attached • JIT26 handshake runs at boot" : "Enable JIT in SideStore, then return here")
                                 .font(.system(size: 10)).foregroundStyle(.white.opacity(0.55))
                         }
                         Spacer()
@@ -404,7 +394,7 @@ struct BootQEMUPage: View {
                             }
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
                         }
-                        Text("For iOS 27, enable this app’s JIT in your SideStore fork, then return here. QEMU uses StikJIT to prepare its translated code.")
+                        Text("The universal JIT26 protocol prepares QEMU’s code cache as the guest starts.")
                             .font(.system(size: 10))
                             .foregroundStyle(.white.opacity(0.45))
                     }
@@ -435,6 +425,30 @@ struct BootQEMUPage: View {
                             .shadow(color: .black.opacity(0.25), radius: 2, y: 2)
                     }
                     .buttonStyle(.plain).disabled(!fileStore.canBoot && !fileStore.isRunning)
+                    if fileStore.isRunning {
+                        Button {
+                            fileStore.pressHome()
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(LinearGradient(
+                                        colors: [Color(white: 0.62), Color(white: 0.10), Color(white: 0.38)],
+                                        startPoint: .topLeading,
+                                        endPoint: .bottomTrailing
+                                    ))
+                                    .frame(width: 62, height: 62)
+                                    .shadow(color: .black.opacity(0.5), radius: 3, y: 2)
+                                Circle().stroke(.white.opacity(0.34), lineWidth: 1).frame(width: 54, height: 54)
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(.white.opacity(0.8), lineWidth: 2)
+                                    .frame(width: 18, height: 18)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Press the iPod Home button")
+                    }
                     Text(fileStore.status).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.45))
                 }
                 .padding(16).background(ClassicPanel())
@@ -449,129 +463,6 @@ struct BootQEMUPage: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { fileStore.refreshJITStatus() }
         }
-    }
-
-    private var devicePreview: some View {
-        GeometryReader { geometry in
-            let deviceWidth = min(geometry.size.width - 20, 260)
-            let screenWidth = deviceWidth * 0.77
-            let screenHeight = screenWidth * 1.5
-
-            ZStack {
-                RoundedRectangle(cornerRadius: 37)
-                    .fill(LinearGradient(
-                        colors: [Color(white: 0.91), Color(white: 0.48), Color(white: 0.82), Color(white: 0.32)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    ))
-                    .shadow(color: .black.opacity(0.42), radius: 12, y: 8)
-                RoundedRectangle(cornerRadius: 34)
-                    .fill(LinearGradient(colors: [Color(white: 0.16), Color(white: 0.025), Color(white: 0.13)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .padding(3)
-                VStack(spacing: 9) {
-                    Capsule()
-                        .fill(LinearGradient(colors: [Color.black, Color(white: 0.32), Color.black], startPoint: .top, endPoint: .bottom))
-                        .frame(width: 43, height: 5)
-                    Circle()
-                        .fill(Color(red: 0.025, green: 0.08, blue: 0.14))
-                        .frame(width: 7, height: 7)
-                        .overlay(Circle().stroke(.white.opacity(0.2), lineWidth: 0.6))
-                    springboardScreen
-                        .frame(width: screenWidth, height: screenHeight)
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                        .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.7), lineWidth: 1))
-                        .shadow(color: .black.opacity(0.7), radius: 4, y: 2)
-                    ZStack {
-                        Circle()
-                            .fill(LinearGradient(colors: [Color(white: 0.64), Color(white: 0.12), Color(white: 0.42)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .frame(width: 54, height: 54)
-                            .shadow(color: .black.opacity(0.7), radius: 3, y: 2)
-                        Circle().stroke(.white.opacity(0.28), lineWidth: 1).frame(width: 47, height: 47)
-                        RoundedRectangle(cornerRadius: 4)
-                            .stroke(.white.opacity(0.7), lineWidth: 2)
-                            .frame(width: 14, height: 14)
-                            .shadow(color: .black.opacity(0.45), radius: 1, y: 1)
-                    }
-                }
-                .padding(.vertical, 12)
-            }
-            .frame(width: deviceWidth, height: deviceWidth * 1.58)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .frame(height: 415)
-    }
-
-    private var springboardScreen: some View {
-        GeometryReader { geometry in
-            VStack(spacing: 0) {
-                HStack(spacing: 4) {
-                    Text("9:41").font(.system(size: 8, weight: .bold))
-                    Spacer()
-                    Image(systemName: "wifi").font(.system(size: 8, weight: .bold))
-                    Image(systemName: "battery.100").font(.system(size: 9, weight: .bold))
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 8)
-                .frame(height: 17)
-                .background(Color.black.opacity(0.18))
-
-                Text("iPod").font(.system(size: 8, weight: .semibold)).foregroundStyle(.white.opacity(0.92))
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 6)
-
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 7) {
-                    tile("Messages", "message.fill", [.green, Color(red: 0.05, green: 0.48, blue: 0.12)])
-                    tile("Calendar", "calendar", [.white, Color(red: 0.77, green: 0.14, blue: 0.12)])
-                    tile("Photos", "sun.max.fill", [.yellow, .orange])
-                    tile("YouTube", "play.rectangle.fill", [.red, Color(red: 0.48, green: 0.04, blue: 0.04)])
-                    tile("Stocks", "chart.xyaxis.line", [.blue, .black])
-                    tile("Maps", "map.fill", [.green, .blue])
-                    tile("Weather", "sun.max.fill", [.cyan, .blue])
-                    tile("Clock", "clock.fill", [.white, Color(white: 0.72)])
-                }
-                .padding(.horizontal, 8)
-                .padding(.top, 9)
-
-                Spacer(minLength: 2)
-
-                HStack(spacing: 5) {
-                    ForEach(0..<4, id: \.self) { index in
-                        Circle().fill(index == 0 ? .white : .white.opacity(0.46)).frame(width: 3, height: 3)
-                    }
-                }
-                .padding(.bottom, 5)
-
-                HStack(spacing: 7) {
-                    tile("Safari", "safari.fill", [.cyan, .blue])
-                    tile("Mail", "envelope.fill", [.blue, Color(red: 0.03, green: 0.2, blue: 0.55)])
-                    tile("Music", "music.note", [.pink, .red])
-                    tile("Videos", "play.fill", [.indigo, .purple])
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 5)
-                .frame(maxWidth: .infinity)
-                .background(LinearGradient(colors: [.white.opacity(0.36), .white.opacity(0.14)], startPoint: .top, endPoint: .bottom))
-            }
-            .frame(width: geometry.size.width, height: geometry.size.height)
-            .background(LinearGradient(
-                colors: [Color(red: 0.12, green: 0.35, blue: 0.64), Color(red: 0.27, green: 0.60, blue: 0.79), Color(red: 0.06, green: 0.17, blue: 0.38)],
-                startPoint: .topLeading, endPoint: .bottomTrailing
-            ))
-        }
-    }
-
-    private func tile(_ title: String, _ icon: String, _ colors: [Color]) -> some View {
-        VStack(spacing: 2) {
-            Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-                .frame(width: 31, height: 31)
-                .background(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(alignment: .top) {
-                    RoundedRectangle(cornerRadius: 7).fill(LinearGradient(colors: [.white.opacity(0.45), .clear], startPoint: .top, endPoint: .bottom)).frame(height: 13)
-                }
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(.white.opacity(0.62), lineWidth: 0.8))
-                .shadow(color: .black.opacity(0.48), radius: 2, y: 2)
-            Text(title).font(.system(size: 6, weight: .medium)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.7)
-        }
-        .frame(maxWidth: .infinity)
     }
 
     private func panelHeader(_ title: String, icon: String) -> some View {
