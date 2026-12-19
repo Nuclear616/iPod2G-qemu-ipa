@@ -126,12 +126,13 @@ final class QEMUFileStore: ObservableObject {
 
     func importFiles(_ sources: [URL]) {
         DispatchQueue.main.async { self.status = "Checking available storage…" }
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .utility).async {
             let fileManager = FileManager.default
             var imported: [URL] = []
             var failures: [String] = []
 
             for source in sources {
+                DispatchQueue.main.async { self.status = "Scanning \(source.lastPathComponent)…" }
                 let hasScopedAccess = source.startAccessingSecurityScopedResource()
                 defer {
                     if hasScopedAccess {
@@ -154,6 +155,7 @@ final class QEMUFileStore: ObservableObject {
                     guard !fileManager.fileExists(atPath: destination.path) else {
                         throw StorageError.duplicateFile(source.lastPathComponent)
                     }
+                    DispatchQueue.main.async { self.status = "Copying \(source.lastPathComponent)…" }
                     try fileManager.copyItem(at: source, to: destination)
                     imported.append(destination)
                 } catch {
