@@ -104,23 +104,26 @@ final class QEMUFileStore: ObservableObject {
     }
 
     private func locateAsset(_ hints: [String]) -> URL? {
+        // Stream through the NAND tree instead of materializing every URL at once.
+        // A large NAND may contain many thousands of files; compactMap into an
+        // array can spike memory and terminate the app on iOS.
+        let normalizedHints = hints.map { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
+
+        func matches(_ candidate: URL) -> Bool {
+            let normalizedName = candidate.lastPathComponent.lowercased().filter { $0.isLetter || $0.isNumber }
+            return normalizedHints.contains { normalizedName == $0 || normalizedName.contains($0) }
+        }
+
         for root in files {
-            var candidates = [root]
-            if let enumerator = FileManager.default.enumerator(
+            if matches(root) { return root }
+            guard let enumerator = FileManager.default.enumerator(
                 at: root,
-                includingPropertiesForKeys: nil,
+                includingPropertiesForKeys: [.isDirectoryKey],
                 options: [.skipsHiddenFiles]
-            ) {
-                candidates.append(contentsOf: enumerator.compactMap { $0 as? URL })
-            }
-            for candidate in candidates {
-                let normalizedName = candidate.lastPathComponent.lowercased().filter { $0.isLetter || $0.isNumber }
-                if hints.contains(where: { hint in
-                    let normalizedHint = hint.filter { $0.isLetter || $0.isNumber }
-                    return normalizedName == normalizedHint || normalizedName.contains(normalizedHint)
-                }) {
-                    return candidate
-                }
+            ) else { continue }
+
+            while let candidate = enumerator.nextObject() as? URL {
+                if matches(candidate) { return candidate }
             }
         }
         return nil
