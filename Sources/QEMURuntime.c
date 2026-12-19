@@ -130,6 +130,10 @@ int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *
         set_error(error_message, error_capacity, "The QEMU runtime is not linked into this app build.");
         return -1;
     }
+    if (!qemu_ios_stikjit_debugger_attached()) {
+        set_error(error_message, error_capacity, "Enable JIT for this app in SideStore, then return here.");
+        return -1;
+    }
     if (!bootrom_path || !nand_path || !nor_path) {
         set_error(error_message, error_capacity, "BootROM, NAND, and NOR paths are required.");
         return -1;
@@ -152,7 +156,8 @@ int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *
         "-m", "2G",
         "-d", "unimp",
         "-display", "none",
-        "-serial", "null"
+        "-serial", "null",
+        "-accel", "tcg,split-wx=on,tb-size=64"
     };
     int written = snprintf(qemu_machine_argument, sizeof(qemu_machine_argument),
                           "iPod-Touch,bootrom=%s,nand=%s,nor=%s",
