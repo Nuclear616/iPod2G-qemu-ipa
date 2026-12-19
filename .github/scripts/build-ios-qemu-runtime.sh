@@ -100,8 +100,8 @@ declarations = """#ifdef CONFIG_DARWIN
 #ifdef QEMU_STIKJIT
 extern bool qemu_ios_stikjit_requires_universal(void);
 extern bool qemu_ios_stikjit_debugger_attached(void);
-extern void *qemu_ios_stikjit_prepare_rx(void *, size_t);
-extern void qemu_ios_stikjit_detach(void);
+extern void *JIT26PrepareRegion(void *, size_t);
+extern void JIT26Detach(void);
 #endif
 """
 if marker not in source:
@@ -116,14 +116,14 @@ new = """    buf_rw = (mach_vm_address_t)region.start_aligned;
             munmap((void *)buf_rw, size);
             return -1;
         }
-        buf_rx = (mach_vm_address_t)qemu_ios_stikjit_prepare_rx((void *)buf_rw, size);
+        buf_rx = (mach_vm_address_t)JIT26PrepareRegion((void *)buf_rw, size);
         if (!buf_rx) {
             error_setg(errp, "StikJIT could not prepare the QEMU JIT region");
             munmap((void *)buf_rw, size);
             return -1;
         }
         tcg_splitwx_diff = buf_rx - buf_rw;
-        qemu_ios_stikjit_detach();
+        JIT26Detach();
         return PROT_READ | PROT_WRITE;
     }
 #endif
@@ -133,6 +133,39 @@ if old not in source:
     raise SystemExit("Could not find Darwin split-WX allocation point")
 source = source.replace(old, new, 1)
 path.write_text(source)
+
+machine_path = path.parents[1] / "hw/arm/ipod_touch_2g.c"
+machine = machine_path.read_text()
+key_anchor = "static void ipod_touch_key_event(void *opaque, int keycode) {"
+if key_anchor not in machine:
+    raise SystemExit("Could not find iPod key event handler")
+machine = machine.replace(
+    key_anchor,
+    "static IPodTouchMultitouchState *qemu_ios_ipod_touch_input;\\n\\n" + key_anchor,
+    1,
+)
+init_anchor = "static void ipod_touch_machine_init(MachineState *machine)\\n{"
+home_api = """void qemu_ios_ipod_touch_home_button(bool pressed)
+{
+    if (qemu_ios_ipod_touch_input) {
+        ipod_touch_key_event(qemu_ios_ipod_touch_input,
+                             pressed ? KEY_H_DOWN : KEY_H_UP);
+    }
+}
+
+"""
+if init_anchor not in machine:
+    raise SystemExit("Could not find iPod machine initialization")
+machine = machine.replace(init_anchor, home_api + init_anchor, 1)
+register = "    qemu_add_kbd_event_handler(ipod_touch_key_event, spi4_state->mt);"
+if register not in machine:
+    raise SystemExit("Could not find QEMU input event registration")
+machine = machine.replace(
+    register,
+    register + "\\n    qemu_ios_ipod_touch_input = spi4_state->mt;",
+    1,
+)
+machine_path.write_text(machine)
 PY
 
 ./configure \
