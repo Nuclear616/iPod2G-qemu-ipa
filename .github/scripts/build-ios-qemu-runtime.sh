@@ -136,15 +136,15 @@ path.write_text(source)
 
 machine_path = path.parents[1] / "hw/arm/ipod_touch_2g.c"
 machine = machine_path.read_text()
-key_anchor = "static void ipod_touch_key_event(void *opaque, int keycode) {"
+key_anchor = "static void ipod_touch_key_event(void *opaque, int keycode)\\n{"
 if key_anchor not in machine:
     raise SystemExit("Could not find iPod key event handler")
 machine = machine.replace(
     key_anchor,
-    "static IPodTouchMultitouchState *qemu_ios_ipod_touch_input;\\n\\n" + key_anchor,
+    "static IPodTouchMultitouchState *qemu_ios_ipod_touch_input;\n\n" + key_anchor,
     1,
 )
-init_anchor = "static void ipod_touch_machine_init(MachineState *machine)\\n{"
+init_anchor = "static void ipod_touch_machine_init(MachineState *machine)\n{"
 home_api = """void qemu_ios_ipod_touch_home_button(bool pressed)
 {
     if (qemu_ios_ipod_touch_input) {
@@ -162,7 +162,7 @@ if register not in machine:
     raise SystemExit("Could not find QEMU input event registration")
 machine = machine.replace(
     register,
-    register + "\\n    qemu_ios_ipod_touch_input = spi4_state->mt;",
+    register + "\n    qemu_ios_ipod_touch_input = spi4_state->mt;",
     1,
 )
 machine_path.write_text(machine)
