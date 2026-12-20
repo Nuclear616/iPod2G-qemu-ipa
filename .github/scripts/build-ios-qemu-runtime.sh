@@ -186,7 +186,9 @@ fi
 echo "QEMU ARM objects and libraries are ready for runtime packaging."
 
 mkdir -p "$OUTPUT/qemu-archives" "$OUTPUT/qemu-object-files" "$OUTPUT/ios-dependencies"
-find "$QEMU_SOURCE/build" -type f -path '*fa.p/*.o' -print0 |
+# Include QEMU static-library objects AND generated QAPI objects, which Meson
+# places outside the fa.p directories (their *_lookup symbols are required).
+find "$QEMU_SOURCE/build" -type f -name '*.o' -print0 |
   while IFS= read -r -d '' object; do
     relative="${object#"$QEMU_SOURCE/build"/}"
     object_name="${relative//\//__}"
