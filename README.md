@@ -35,3 +35,5 @@ Firmware and device dumps should be supplied by the user and handled in accordan
 - QEMU source: https://github.com/devos50/qemu-ios
 - Branch: `ipod_touch_2g`
 - The upstream source and licenses are included in the engine build source.
+
+<!-- ChatGPT GitHub write-permission check -->
