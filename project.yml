@@ -23,4 +23,4 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO
-        OTHER_LDFLAGS: "$(inherited) -Wl,-force_load,$(PROJECT_DIR)/build/qemu-runtime/libQEMURuntime.a"
+        OTHER_LDFLAGS: "$(inherited) -Wl,-force_load,$(PROJECT_DIR)/build/qemu-runtime/libQEMURuntime.a -L$(PROJECT_DIR)/build/qemu-runtime/ios-dependencies -lcrypto -lbz2"
