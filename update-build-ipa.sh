@@ -25,7 +25,7 @@ git submodule update --init --recursive
 QEMU_DIR="${QEMU_SOURCE_DIR:-}"
 UTM_DIR="${UTM_SOURCE_DIR:-}"
 if [[ -z "$QEMU_DIR" ]]; then
-  for candidate in qemu-ios qemu qemu-archives/upstream-qemu; do
+  for candidate in upstream-qemu-ios qemu-ios qemu qemu-archives/upstream-qemu; do
     if [[ -f "$candidate/configure" ]]; then QEMU_DIR="$candidate"; break; fi
   done
 fi
@@ -37,7 +37,7 @@ fi
 
 if [[ -z "$QEMU_DIR" || ! -f "$QEMU_DIR/configure" ]]; then
   echo "Error: couldn't locate QEMU source (folder containing configure)." >&2
-  echo "Set QEMU_SOURCE_DIR=/path/to/qemu-ios and rerun." >&2
+  echo "Set QEMU_SOURCE_DIR=/path/to/upstream-qemu-ios and rerun." >&2
   exit 1
 fi
 if [[ -z "$UTM_DIR" || ! -f "$UTM_DIR/scripts/build_ios_qemu_deps.sh" ]]; then
@@ -51,7 +51,6 @@ bash .github/scripts/build-ios-qemu-runtime.sh "$QEMU_DIR" "$UTM_DIR" "$ROOT"
 
 echo "== Generating Xcode project =="
 xcodegen generate
-
 echo "== Building iOS app =="
 mkdir -p build/DerivedData
 xcodebuild \
