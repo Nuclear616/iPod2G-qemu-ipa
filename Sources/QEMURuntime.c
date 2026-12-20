@@ -184,7 +184,7 @@ int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *
         "-cpu", "max",
         "-m", "128M",
         "-d", "unimp",
-        "-display", "none",
+        /* iOS display bridge will be initialized by the host app. */
         "-serial", "null",
         "-accel", "tcg,split-wx=on,tb-size=64",
         "-D", qemu_log_path
