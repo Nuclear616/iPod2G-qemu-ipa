@@ -12,8 +12,13 @@ permissions:
 
 jobs:
   build-qemu:
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
+      - name: Verify Apple Silicon runner
+        run: |
+          test "$(uname -m)" = "arm64"
+          uname -a
+
       - name: Checkout app repository
         uses: actions/checkout@v4
 
@@ -53,7 +58,7 @@ jobs:
           cp upstream/qemu-ios/COPYING build/qemu-engine/
           cp upstream/qemu-ios/COPYING.LIB build/qemu-engine/
           cp upstream/qemu-ios/RUNNING.md build/qemu-engine/
-          printf "Upstream: https://github.com/devos50/qemu-ios\nBranch: ipod_touch_2g\n" > build/qemu-engine/UPSTREAM.txt
+          printf "Upstream: https://github.com/devos50/qemu-ios\\nBranch: ipod_touch_2g\\n" > build/qemu-engine/UPSTREAM.txt
 
       - name: Upload QEMU engine build artifact
         uses: actions/upload-artifact@v4
