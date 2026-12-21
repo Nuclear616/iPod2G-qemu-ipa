@@ -10,8 +10,12 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
+      - name: Verify Apple Silicon runner
+        run: |
+          test "$(uname -m)" = "arm64"
+          uname -a
       - name: Checkout
         uses: actions/checkout@v4
       - name: Install XcodeGen
