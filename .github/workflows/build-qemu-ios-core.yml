@@ -3,6 +3,11 @@ name: Build iOS QEMU Runtime
 on:
   workflow_dispatch:
 
+# Keep only one iOS QEMU runtime workflow active per branch; newer runs cancel older runs.
+concurrency:
+  group: ios-qemu-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
