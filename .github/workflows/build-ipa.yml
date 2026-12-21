@@ -16,9 +16,12 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-15
     timeout-minutes: 180
     steps:
+      - name: Verify Apple Silicon runner
+        run: test "$(uname -m)" = "arm64"
+
       - name: Checkout app repository
         uses: actions/checkout@v4
 
