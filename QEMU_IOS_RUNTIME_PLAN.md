@@ -35,6 +35,7 @@ The NAND generator defines four chip enables with 4096 blocks each, 128 pages pe
 ## Current status
 
 - Swift emulator UI: three tabs exist; imported image names are detected and Boot/Stop call the native bridge. Boot stays disabled while QEMU entry points are absent.
+- Display groundwork: `QEMUDisplayView.swift` now renders native BGRA snapshots in a 320×480 SwiftUI screen and displays guest dimensions/frame count. This is a renderer surface only: no QEMU display listener currently supplies frames, so the screen remains in its waiting state until the QEMU-side framebuffer callback is added.
 - iOS arm64 QEMU core archive: builds in GitHub Actions, passes an arm64 archive check and is included in a 51 MB workflow artifact; it is not yet linked into the app.
 - App file imports: copied into persistent app storage, with a free-space check that reserves the 8 GiB NAND capacity and headroom. The IPA workflow built successfully after this change.
 - Native bridge: C start/stop entry points and the Swift call path compile in CI. The QEMU core archive and iOS-compatible third-party libraries are not linked into the IPA, so the app still cannot boot.
