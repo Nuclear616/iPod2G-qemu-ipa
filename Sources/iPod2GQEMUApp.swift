@@ -526,6 +526,9 @@ struct BootQEMUPage: View {
                 }
                 .padding(16).background(ClassicPanel())
 
+                QEMUDisplayView(isRunning: fileStore.isRunning)
+                    .padding(.horizontal, 14)
+
                 Text("320×480 SCREEN • CLASSIC UI")
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .tracking(1.2).foregroundStyle(Color(red: 0.30, green: 0.24, blue: 0.17).opacity(0.72))
