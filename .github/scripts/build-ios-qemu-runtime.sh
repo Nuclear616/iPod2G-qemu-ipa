@@ -194,7 +194,7 @@ find "$QEMU_SOURCE/build" -type f -name '*.o' -print0 |
     # Filter Meson-generated libqemuutil stub objects: they collide with real
     # implementations collected from the other QEMU static libraries.
     case "$relative" in
-      libqemuutil.a.p__stubs_*.c.o) continue ;;
+      libqemuutil.a.p/stubs_*.c.o) continue ;;
     esac
     object_name="${relative//\//__}"
     cp "$object" "$OUTPUT/qemu-object-files/$object_name"
