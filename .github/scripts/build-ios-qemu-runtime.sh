@@ -191,6 +191,11 @@ mkdir -p "$OUTPUT/qemu-archives" "$OUTPUT/qemu-object-files" "$OUTPUT/ios-depend
 find "$QEMU_SOURCE/build" -type f -name '*.o' -print0 |
   while IFS= read -r -d '' object; do
     relative="${object#"$QEMU_SOURCE/build"/}"
+    # Filter Meson-generated libqemuutil stub objects: they collide with real
+    # implementations collected from the other QEMU static libraries.
+    case "$relative" in
+      libqemuutil.a.p__stubs_*) continue ;;
+    esac
     object_name="${relative//\//__}"
     cp "$object" "$OUTPUT/qemu-object-files/$object_name"
   done
