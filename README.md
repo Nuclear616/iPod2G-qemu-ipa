@@ -1,29 +1,39 @@
 # iPod2G QEMU IPA
 
-An iOS app work area for a QEMU-based iPod touch 2G (N72AP) emulator.
+An iOS app for experimenting with QEMU emulation of the iPod touch 2G (N72AP).
 
 ## Current status
 
-The repository contains a SwiftUI app shell and a CI workflow to build the upstream `devos50/qemu-ios` ARM system emulator from its `ipod_touch_2g` branch. The engine workflow currently produces a **macOS host executable artifact** for smoke testing and is not yet linked into the iOS app. The app cannot boot the device at this stage.
+The iOS workflow builds and links an ARM system QEMU runtime into an unsigned IPA. It includes firmware-file importing, a threaded QEMU start/stop bridge, and a 64 MiB TCG translation cache.
 
-## Build workflows
+The app includes a StikJIT-compatible split-WX allocator path. On iOS 26 and later, QEMU prepares its executable translation region through StikJIT's universal breakpoint protocol. The app checks for SideStore's debugger attachment and a usable JIT mapping before enabling Boot. This code has not yet been validated on a physical iOS 27 device; a successful build alone does not prove firmware boot or JIT execution.
 
-- **Build IPA**: builds and packages the unsigned iOS app.
-- **Build QEMU-iOS engine (upstream macOS target)**: checks out the upstream branch, compiles `qemu-system-arm`, and uploads the executable and license/instruction files as an artifact.
+## Using StikJIT
 
-Run the engine workflow manually from Actions. The artifact is intended for macOS-host testing; it is not an iOS executable.
+1. Install the IPA with the SideStore fork that provides StikJIT and preserves `get-task-allow`.
+2. In SideStore, enable JIT for **iPod2GQEMU** and select the **universal** script for iOS 26+.
+3. Return to the app. The Boot screen should show JIT as ready.
+4. Import matching BootROM, NOR and NAND images for the iPod touch 2G before starting QEMU.
 
-## Remaining iOS integration
+The QEMU cache is prepared before the universal script detaches. If the fork has not attached its debugger or does not run the universal script, the app cannot safely execute translated code. This project uses the SideStore fork for JIT acquisition; it does not embed a StikJIT helper or framework.
 
-- Build QEMU's ARM system emulator for an iOS-compatible target and expose an app-callable backend (QEMU upstream's documented build is desktop-oriented).
-- Connect the N72AP machine/device model and BootROM/NOR/NAND assets to the backend.
-- Add emulator display rendering, touch input, run/pause/stop lifecycle, and storage persistence.
-- Test an actual boot to iPhone OS 2.1.1 on device.
+## Build workflow
+
+The **Build IPA with iOS QEMU Runtime** workflow compiles the QEMU ARM runtime and its iOS dependencies, links them into the app, packages an unsigned IPA, and uploads the runtime archive as a build artifact.
+
+## Current limitations
+
+- A physical-device test is still needed to confirm iOS 27 StikJIT integration and boot the supplied iPhone OS 2.1.1 images.
+- Guest display and touch input are not connected yet; the QEMU launch currently uses a headless display.
+- Host-backed guest Wi-Fi, jailbreak behavior, and current Cydia certificate behavior are not implemented or verified.
+- The NAND target is 8 GiB raw capacity; usable guest space is lower after firmware and reserved blocks.
 
 Firmware and device dumps should be supplied by the user and handled in accordance with applicable law.
 
 ## Upstream
 
-- Source: https://github.com/devos50/qemu-ios
+- QEMU source: https://github.com/devos50/qemu-ios
 - Branch: `ipod_touch_2g`
-- Upstream license files are included with the engine artifact.
+- The upstream source and licenses are included in the engine build source.
+
+<!-- ChatGPT GitHub write-permission check -->

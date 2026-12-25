@@ -1,0 +1,69 @@
+name: Build iOS QEMU Runtime
+
+on:
+  workflow_dispatch:
+
+# Keep only one iOS QEMU runtime workflow active per branch; newer runs cancel older runs.
+concurrency:
+  group: ios-qemu-runtime-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cross-build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Verify Apple Silicon runner
+        run: test "$(uname -m)" = "arm64"
+
+      - name: Checkout app repository
+        uses: actions/checkout@v4
+
+      - name: Checkout upstream QEMU-iOS device implementation
+        uses: actions/checkout@v4
+        with:
+          repository: devos50/qemu-ios
+          ref: ipod_touch_2g
+          path: upstream-qemu-ios
+          submodules: false
+
+      - name: Checkout UTM iOS dependency build helpers
+        uses: actions/checkout@v4
+        with:
+          repository: utmapp/UTM
+          ref: 3d4b8d8cb1ce93a8b1a9610695c12487685f0c15
+          path: upstream-utm
+          sparse-checkout: |
+            patches/sources
+            scripts/build_dependencies.sh
+            scripts/fixup.sh
+
+      - name: Install iOS cross-build tools
+        run: |
+          brew install autoconf automake libtool meson ninja pkg-config gettext cmake glib bison
+          echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+
+      - name: Set up supported Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install QEMU Python build helper
+        run: python -m pip install --upgrade pip setuptools distlib six pyparsing pyyaml mako
+
+      - name: Build iOS QEMU core and dependency link probe
+        run: |
+          bash .github/scripts/build-ios-qemu-runtime.sh upstream-qemu-ios upstream-utm "$PWD"
+
+      - name: Upload iOS runtime build and link diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-ios-arm64-runtime-experimental
+          path: build/qemu-runtime/
+          if-no-files-found: warn
+          retention-days: 14
