@@ -35,10 +35,21 @@ typedef enum {
 qemu_ios_jit_status qemu_ios_jit_check(void);
 qemu_ios_engine_state qemu_ios_state(void);
 
-/* The images are not modified. What the guest saves goes to changes_path. */
-int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *nor_path,
-                   const char *changes_path, const char *log_path,
-                   char *error_message, size_t error_capacity);
+typedef struct {
+    const char *bootrom;
+    const char *nand;
+    const char *nor;
+    /* The images are not modified. What the guest saves goes to this file. */
+    const char *changes;
+    const char *log;
+    /* Tar archive which is unpacked in the guest once. A new one needs a new name. */
+    const char *install;
+    /* For secure connections: the roots to trust, and a private file which gets created. */
+    const char *roots;
+    const char *authority;
+} qemu_ios_paths;
+
+int qemu_ios_start(qemu_ios_paths paths, char *error_message, size_t error_capacity);
 /* Asks the machine to stop; the state becomes FINISHED once it has. */
 void qemu_ios_request_stop(void);
 

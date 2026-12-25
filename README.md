@@ -35,7 +35,11 @@ What the guest saves goes to `changes.bin` in the folder of the NAND image and i
 
 The guest sees an open Wi-Fi network named **QEMU**, which shares the connection of the device through QEMU's user networking. Choose it once in the guest's Settings → Wi-Fi. The guest can open connections, but nothing can connect to it from outside.
 
-`engine/patches/0009-ipod-touch-emulate-the-wi-fi-chip.patch` emulates the BCM4325 chip for Apple's own driver. iPhone OS 2.1.1 predates TLS 1.2 and today's root certificates, so most HTTPS sites do not open in it.
+`engine/patches/0009-ipod-touch-emulate-the-wi-fi-chip.patch` emulates the BCM4325 chip for Apple's own driver.
+
+Secure connections work with current certificates, although iPhone OS 2.1.1 only knows TLS 1.0 and SHA-1. The emulator ends the guest's connections to the HTTPS, SMTPS, IMAPS and POP3S ports itself, and connects to the actual server with TLS 1.2. It checks that server's certificate against Mozilla's root certificates of the day that the app was built, and shows the guest a certificate from an authority that it created for this guest only. Its key stays in the app. If the server's certificate is not valid, the guest warns about it as usual. Connections to a bare address, and those that become secure later (STARTTLS), do not get this. Nor does it make old Safari understand today's pages.
+
+Common firmware images have the DNS service turned off, so the app turns it back on with the files in `guest/services`. `engine/patches/0012-ipod-touch-names-and-https.patch` contains both the installer for those files and the secure connections.
 
 ## Build workflow
 
@@ -45,7 +49,7 @@ The **Build IPA with iOS QEMU Runtime** workflow compiles the QEMU ARM runtime a
 
 - A physical-device test is still needed to confirm iOS 27 StikJIT integration and boot the supplied iPhone OS 2.1.1 images.
 - Wi-Fi and storage have been tested with the headless Linux build, not on a device yet.
-- Jailbreaking, Cydia and current certificates are not implemented.
+- Jailbreaking and Cydia are not implemented.
 - The NAND target is 8 GiB raw capacity; usable guest space is lower after firmware and reserved blocks.
 
 Firmware and device dumps should be supplied by the user and handled in accordance with applicable law.

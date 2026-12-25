@@ -4,7 +4,9 @@
 #
 # Usage: run-headless.sh <qemu-build-directory> <bootrom> <nor> <nand> <script> <output> [changes]
 #
-# What the guest saves is lost, unless a file to keep the changes in is given.
+# What the guest saves is lost, unless a file to keep the changes in is given. With one,
+# INSTALL can name a tar archive to unpack in the guest, and ROOTS and AUTHORITY the
+# files for secure connections, see engine/patches/0012-ipod-touch-names-and-https.patch.
 #
 # The build directory must come from a source tree patched with
 # engine/prepare-source.sh and built with: ninja qemu-system-arm
@@ -17,6 +19,8 @@ SCRIPT="$(realpath "$5")"
 mkdir -p "$6"
 OUTPUT="$(cd "$6" && pwd)"
 CHANGES="${7:+,nand-changes=$(realpath -m "${7:-.}")}"
+CHANGES+="${INSTALL:+,nand-install=$(realpath -m "${INSTALL:-.}")}"
+CHANGES+="${ROOTS:+,tls-roots=$(realpath -m "${ROOTS:-.}"),tls-authority=$(realpath -m "${AUTHORITY:-.}")}"
 
 # Reuse QEMU's own link step with the harness in place of its main().
 cc -O2 -Wall -I"$HERE/../../Sources" -c "$HERE/headless-boot.c" -o "$OUTPUT/headless-boot.o"

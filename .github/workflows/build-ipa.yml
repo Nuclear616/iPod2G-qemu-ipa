@@ -6,6 +6,7 @@ on:
     paths:
       - "Sources/**"
       - "engine/**"
+      - "guest/**"
       - "project.yml"
       - ".github/scripts/build-ios-qemu-runtime.sh"
       - ".github/workflows/build-ipa.yml"
@@ -89,6 +90,14 @@ jobs:
           path: upstream-utm/scripts/sysroot-iOS-arm64
           key: ${{ steps.sysroot.outputs.cache-primary-key }}
 
+      # What the app adds to the guest, and the current root certificates of Mozilla.
+      - name: Prepare the files for the guest
+        run: |
+          python -m pip install --upgrade certifi
+          mkdir -p build/guest
+          python guest/make-archive.py guest/services build/guest/services-1.tar
+          cp "$(python -c 'import certifi; print(certifi.where())')" build/guest/cacert.pem
+
       # project.yml takes the engine's link flags from the xcconfig file that
       # engine/collect-runtime.py writes.
       - name: Generate Xcode project
@@ -118,6 +127,8 @@ jobs:
             grep -qw -- "$symbol" build/symbols.txt || { echo "missing $symbol" >&2; exit 1; }
           done
           ls -l "$APP"
+          test -s "$(dirname "$APP")/services-1.tar"
+          test -s "$(dirname "$APP")/cacert.pem"
 
       - name: Package unsigned IPA
         run: |

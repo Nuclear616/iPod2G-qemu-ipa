@@ -24,7 +24,7 @@ enum { QEMU_SHUTDOWN_CAUSE_HOST_QMP_QUIT = 2 };
 enum { ENGINE_STACK_SIZE = 8 * 1024 * 1024 };
 
 static atomic_int engine_state = QEMU_IOS_STATE_IDLE;
-static char machine_argument[4 * 1024];
+static char machine_argument[8 * 1024];
 static char log_argument[1024];
 
 /* ---- JIT ---- */
@@ -143,37 +143,40 @@ static int fail(char *buffer, size_t capacity, const char *message) {
     return -1;
 }
 
-int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *nor_path,
-                   const char *changes_path, const char *log_path,
-                   char *error_message, size_t error_capacity) {
-    if (!bootrom_path || !nand_path || !nor_path || !changes_path || !log_path) {
-        return fail(error_message, error_capacity, "BootROM, NAND, and NOR paths are required.");
+int qemu_ios_start(qemu_ios_paths paths, char *error_message, size_t error_capacity) {
+    const char *in_machine[] = {
+        paths.bootrom, paths.nand, paths.nor, paths.changes, paths.install, paths.roots,
+        paths.authority,
+    };
+    for (size_t i = 0; i < sizeof(in_machine) / sizeof(in_machine[0]); i++) {
+        if (!in_machine[i]) {
+            return fail(error_message, error_capacity, "A path is missing.");
+        }
+        /* Commas separate the options of the machine, which keeps most paths in 1024 bytes. */
+        if (strchr(in_machine[i], ',') || strlen(in_machine[i]) >= 1024) {
+            return fail(error_message, error_capacity,
+                        "Paths which are too long or contain commas are not supported.");
+        }
     }
     /* The machine exits the process on bad paths, so check them up front. */
     struct stat info;
-    if (stat(bootrom_path, &info) != 0 || !S_ISREG(info.st_mode)) {
+    if (stat(paths.bootrom, &info) != 0 || !S_ISREG(info.st_mode)) {
         return fail(error_message, error_capacity, "BootROM path is missing or is not a file.");
     }
-    if (stat(nor_path, &info) != 0 || !S_ISREG(info.st_mode)) {
+    if (stat(paths.nor, &info) != 0 || !S_ISREG(info.st_mode)) {
         return fail(error_message, error_capacity, "NOR path is missing or is not a file.");
     }
-    if (stat(nand_path, &info) != 0 || !S_ISDIR(info.st_mode)) {
+    if (stat(paths.nand, &info) != 0 || !S_ISDIR(info.st_mode)) {
         return fail(error_message, error_capacity,
                     "NAND must be an extracted folder; QEMU cannot boot a single NAND file.");
     }
-    if (strchr(bootrom_path, ',') || strchr(nand_path, ',') || strchr(nor_path, ',') ||
-        strchr(changes_path, ',')) {
-        return fail(error_message, error_capacity, "Image paths containing commas are not supported.");
-    }
-    /* The machine keeps each path in a buffer of 1024 bytes. */
-    if (strlen(bootrom_path) >= 1024 || strlen(nand_path) >= 1024 || strlen(nor_path) >= 1024 ||
-        strlen(changes_path) >= 1024) {
-        return fail(error_message, error_capacity, "The firmware paths are too long.");
-    }
     if (snprintf(machine_argument, sizeof(machine_argument),
-                 "iPod-Touch,bootrom=%s,nand=%s,nor=%s,nand-changes=%s",
-                 bootrom_path, nand_path, nor_path, changes_path) >= (int)sizeof(machine_argument) ||
-        snprintf(log_argument, sizeof(log_argument), "%s", log_path) >= (int)sizeof(log_argument)) {
+                 "iPod-Touch,bootrom=%s,nand=%s,nor=%s,nand-changes=%s,nand-install=%s,"
+                 "tls-roots=%s,tls-authority=%s",
+                 paths.bootrom, paths.nand, paths.nor, paths.changes, paths.install, paths.roots,
+                 paths.authority) >= (int)sizeof(machine_argument) ||
+        !paths.log ||
+        snprintf(log_argument, sizeof(log_argument), "%s", paths.log) >= (int)sizeof(log_argument)) {
         return fail(error_message, error_capacity, "The firmware paths are too long.");
     }
     if (qemu_ios_jit_check() != QEMU_IOS_JIT_READY) {

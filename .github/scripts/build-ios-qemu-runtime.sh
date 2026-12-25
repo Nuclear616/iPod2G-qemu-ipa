@@ -91,6 +91,20 @@ else
     cd "$UTM_SOURCE/scripts"
     NCPU="${NCPU:-4}" bash ./build_ios_qemu_deps.sh -p ios -a arm64 -q "$QEMU_SOURCE"
   )
+  # For the secure connections of the guest, each of which has its own thread.
+  MBEDTLS_SOURCE="$PWD/build/mbedtls"
+  rm -rf "$MBEDTLS_SOURCE"
+  git clone --quiet --depth 1 --branch v2.28.10 https://github.com/Mbed-TLS/mbedtls "$MBEDTLS_SOURCE"
+  test "$(git -C "$MBEDTLS_SOURCE" rev-parse HEAD)" = 2fc8413bfcb51354c8e679141b17b3f1a5942561
+  (
+    cd "$MBEDTLS_SOURCE"
+    python3 scripts/config.py set MBEDTLS_THREADING_C
+    python3 scripts/config.py set MBEDTLS_THREADING_PTHREAD
+    make -j"${NCPU:-4}" -C library static \
+      CC="clang -target arm64-apple-ios15.0 -isysroot $SDK" CFLAGS="-O2" AR="xcrun ar" RL="xcrun ranlib"
+    cp library/*.a "$DEPS/lib/"
+    cp -R include/mbedtls include/psa "$DEPS/include/"
+  )
   touch "$DEPS/.complete"
 fi
 

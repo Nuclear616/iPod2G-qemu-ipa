@@ -1,0 +1,2363 @@
+diff --git a/hw/arm/ipod_touch_2g.c b/hw/arm/ipod_touch_2g.c
+index 5a9eca2..b6c5d6a 100644
+--- a/hw/arm/ipod_touch_2g.c
++++ b/hw/arm/ipod_touch_2g.c
+@@ -191,6 +191,42 @@ static void ipod_touch_set_nand_changes_path(Object *obj, const char *value, Err
+     g_strlcpy(nms->nand_changes_path, value, sizeof(nms->nand_changes_path));
+ }
+ 
++static char *ipod_touch_get_nand_install(Object *obj, Error **errp)
++{
++    return g_strdup(IPOD_TOUCH_MACHINE(obj)->nand_install);
++}
++
++static void ipod_touch_set_nand_install(Object *obj, const char *value, Error **errp)
++{
++    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
++
++    g_strlcpy(nms->nand_install, value, sizeof(nms->nand_install));
++}
++
++static char *ipod_touch_get_tls_roots(Object *obj, Error **errp)
++{
++    return g_strdup(IPOD_TOUCH_MACHINE(obj)->tls_roots);
++}
++
++static void ipod_touch_set_tls_roots(Object *obj, const char *value, Error **errp)
++{
++    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
++
++    g_strlcpy(nms->tls_roots, value, sizeof(nms->tls_roots));
++}
++
++static char *ipod_touch_get_tls_authority(Object *obj, Error **errp)
++{
++    return g_strdup(IPOD_TOUCH_MACHINE(obj)->tls_authority);
++}
++
++static void ipod_touch_set_tls_authority(Object *obj, const char *value, Error **errp)
++{
++    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
++
++    g_strlcpy(nms->tls_authority, value, sizeof(nms->tls_authority));
++}
++
+ static void ipod_touch_instance_init(Object *obj)
+ {
+     object_property_add_str(obj, "bootrom", ipod_touch_get_bootrom_path, ipod_touch_set_bootrom_path);
+@@ -206,6 +242,21 @@ static void ipod_touch_instance_init(Object *obj)
+                             ipod_touch_set_nand_changes_path);
+     object_property_set_description(obj, "nand-changes",
+                                     "File that keeps what the guest writes to the NAND");
++
++    object_property_add_str(obj, "nand-install", ipod_touch_get_nand_install,
++                            ipod_touch_set_nand_install);
++    object_property_set_description(obj, "nand-install",
++        "Tar archives to unpack on the file system once, separated by colons");
++
++    object_property_add_str(obj, "tls-roots", ipod_touch_get_tls_roots,
++                            ipod_touch_set_tls_roots);
++    object_property_set_description(obj, "tls-roots",
++        "File with the root certificates to check web servers with");
++
++    object_property_add_str(obj, "tls-authority", ipod_touch_get_tls_authority,
++                            ipod_touch_set_tls_authority);
++    object_property_set_description(obj, "tls-authority",
++        "File for the certificate authority that the guest trusts");
+ }
+ 
+ static inline qemu_irq s5l8900_get_irq(IPodTouchMachineState *s, int n)
+@@ -538,6 +589,11 @@ static void ipod_touch_machine_init(MachineState *machine)
+     IPodTouchFMSSState *fmss_state = IPOD_TOUCH_FMSS(dev);
+     fmss_state->nand_path = nms->nand_path;
+     fmss_state->nand_changes_path = nms->nand_changes_path;
++    fmss_state->nand_install = nms->nand_install;
++    if (*nms->tls_roots && *nms->tls_authority) {
++        fmss_state->tls = ipod_touch_tls_new(nms->tls_roots, nms->tls_authority, &error_fatal);
++        bcm4325_set_tls(&nms->sdio_state->card, fmss_state->tls);
++    }
+     nms->fmss_state = fmss_state;
+     busdev = SYS_BUS_DEVICE(dev);
+     memory_region_add_subregion(sysmem, FMSS_MEM_BASE, &fmss_state->iomem);
+diff --git a/hw/arm/ipod_touch_bcm4325.c b/hw/arm/ipod_touch_bcm4325.c
+index 57ef2c6..2631ce0 100644
+--- a/hw/arm/ipod_touch_bcm4325.c
++++ b/hw/arm/ipod_touch_bcm4325.c
+@@ -583,7 +583,12 @@ static void handle_frame(BCM4325State *s, const uint8_t *buf, size_t size)
+         break;
+     case CHANNEL_DATA:
+         if (len > BDC_HEADER + ETH_HLEN && s->associated) {
+-            qemu_send_packet(qemu_get_queue(s->nic), buf + BDC_HEADER, len - BDC_HEADER);
++            g_autofree uint8_t *frame = g_memdup2(buf + BDC_HEADER, len - BDC_HEADER);
++
++            if (s->tls) {
++                ipod_touch_tls_outgoing(s->tls, frame, len - BDC_HEADER);
++            }
++            qemu_send_packet(qemu_get_queue(s->nic), frame, len - BDC_HEADER);
+         }
+         break;
+     }
+@@ -777,12 +782,22 @@ bool bcm4325_can_receive(BCM4325State *s)
+ 
+ ssize_t bcm4325_receive(BCM4325State *s, const uint8_t *buf, size_t size)
+ {
+-    if (s->associated) {
++    if (s->associated && s->tls) {
++        g_autofree uint8_t *copy = g_memdup2(buf, size);
++
++        ipod_touch_tls_incoming(s->tls, copy, size);
++        queue_ethernet(s, copy, size);
++    } else if (s->associated) {
+         queue_ethernet(s, buf, size);
+     }
+     return size;
+ }
+ 
++void bcm4325_set_tls(BCM4325State *s, IPodTouchTLS *tls)
++{
++    s->tls = tls;
++}
++
+ static void fill_cis(BCM4325State *s)
+ {
+     uint8_t *p = s->cis;
+diff --git a/hw/arm/ipod_touch_fmss.c b/hw/arm/ipod_touch_fmss.c
+index 74451f3..d9542db 100644
+--- a/hw/arm/ipod_touch_fmss.c
++++ b/hw/arm/ipod_touch_fmss.c
+@@ -293,7 +293,16 @@ static void ipod_touch_fmss_realize(DeviceState *dev, Error **errp)
+ {
+     IPodTouchFMSSState *s = IPOD_TOUCH_FMSS(dev);
+ 
+-    ipod_touch_nand_open(&s->nand, s->nand_path, s->nand_changes_path, errp);
++    if (!ipod_touch_nand_open(&s->nand, s->nand_path, s->nand_changes_path, errp) ||
++        !ipod_touch_nand_install_files(&s->nand, s->nand_install, errp)) {
++        return;
++    }
++    if (s->tls) {
++        g_autofree char *name = NULL;
++        g_autoptr(GByteArray) archive = ipod_touch_tls_trust_archive(s->tls, &name);
++
++        ipod_touch_nand_install(&s->nand, name, archive->data, archive->len, errp);
++    }
+ }
+ 
+ static void ipod_touch_fmss_init(Object *obj)
+diff --git a/hw/arm/ipod_touch_hfs.c b/hw/arm/ipod_touch_hfs.c
+new file mode 100644
+index 0000000..1f94ead
+--- /dev/null
++++ b/hw/arm/ipod_touch_hfs.c
+@@ -0,0 +1,1061 @@
++/*
++ * Installs files on the file system of the iPod Touch while it is off
++ *
++ * This knows just enough of HFS+ to unpack a tar archive. Instead of modifying the
++ * catalog, which holds all files and folders, it writes a new one to unused blocks.
++ * The volume header then switches from the old to the new one, so that there is no
++ * point at which an interruption would cause damage.
++ *
++ * The emulator usually quits without a shutdown of the guest. The volume header, the
++ * numbers of items in folders and the bitmap of used blocks can then be out of date,
++ * so go by what is in the catalog. The guest checks and repairs the rest when it starts.
++ */
++#include "qemu/osdep.h"
++#include "qemu/bswap.h"
++#include "qemu/host-utils.h"
++#include "qapi/error.h"
++#include "hw/arm/ipod_touch_hfs.h"
++
++#define BLOCK_SIZE           NAND_BYTES_PER_PAGE
++#define BITS_PER_BLOCK       (BLOCK_SIZE * 8)
++#define UNIX_TO_HFS_TIME     2082844800u
++#define NUM_EXTENTS          8
++#define MAX_NAME             255
++#define MAX_LINKS            16
++
++/* Where the partition table has the first block of the partition */
++#define GPT_FIRST_ENTRY_PAGE 2
++#define GPT_ENTRY_FIRST      32
++
++/* Volume header */
++#define VH_OFFSET            1024
++#define VH_SIZE              512
++#define VH_ALT_OFFSET        (BLOCK_SIZE - 1024)
++#define VH_ATTRIBUTES        4
++#define   VH_UNMOUNTED           (1 << 8)
++#define   VH_JOURNALED           (1 << 13)
++#define VH_MODIFY_DATE       20
++#define VH_FILE_COUNT        32
++#define VH_FOLDER_COUNT      36
++#define VH_BLOCK_SIZE        40
++#define VH_TOTAL_BLOCKS      44
++#define VH_FREE_BLOCKS       48
++#define VH_NEXT_ID           64
++#define VH_BITMAP            112
++#define VH_EXTENTS           192
++#define VH_CATALOG           272
++#define VH_ATTRIBUTE_TREE    352
++#define VH_STARTUP           432
++
++/* A fork: 64-bit size, clump size, number of blocks, and pairs of start and count */
++#define FORK_BLOCKS          12
++#define FORK_EXTENTS         16
++#define FORK_SIZE            80
++
++/* B-tree nodes; the offsets below are of the header record, which follows it */
++#define NODE_NEXT            0
++#define NODE_PREVIOUS        4
++#define NODE_KIND            8
++#define   KIND_LEAF              0xff
++#define   KIND_INDEX             0
++#define   KIND_HEADER            1
++#define NODE_HEIGHT          9
++#define NODE_NUM_RECORDS     10
++#define NODE_HEADER_SIZE     14
++#define BT_DEPTH             (NODE_HEADER_SIZE + 0)
++#define BT_ROOT              (NODE_HEADER_SIZE + 2)
++#define BT_LEAF_RECORDS      (NODE_HEADER_SIZE + 6)
++#define BT_FIRST_LEAF        (NODE_HEADER_SIZE + 10)
++#define BT_LAST_LEAF         (NODE_HEADER_SIZE + 14)
++#define BT_NODE_SIZE         (NODE_HEADER_SIZE + 18)
++#define BT_TOTAL_NODES       (NODE_HEADER_SIZE + 22)
++#define BT_FREE_NODES        (NODE_HEADER_SIZE + 26)
++#define BT_COMPARE_TYPE      (NODE_HEADER_SIZE + 37)
++#define   COMPARE_BINARY         0xbc
++#define BT_MAP               (NODE_HEADER_SIZE + 106 + 128)
++
++/* Catalog records */
++#define RECORD_FOLDER        1
++#define RECORD_FILE          2
++#define RECORD_FOLDER_THREAD 3
++#define RECORD_FILE_THREAD   4
++#define FOLDER_SIZE          88
++#define FILE_SIZE            248
++#define CAT_FLAGS            2
++#define   CAT_HAS_THREAD         (1 << 1)
++#define   CAT_HAS_FOLDER_COUNT   (1 << 4)
++#define CAT_VALENCE          4
++#define CAT_ID               8
++#define CAT_DATES            12
++#define CAT_OWNER            32
++#define CAT_GROUP            36
++#define CAT_MODE             42
++#define CAT_LINK_COUNT       44
++#define CAT_FINDER_TYPE      48
++#define CAT_FOLDER_COUNT     84
++#define CAT_DATA_FORK        88
++#define CAT_RESOURCE_FORK    168
++
++#define ROOT_FOLDER          2
++
++typedef struct Record {
++    uint32_t parent;
++    uint16_t name_length;
++    uint16_t name[MAX_NAME];
++    uint16_t size;
++    uint8_t data[];
++} Record;
++
++typedef struct HFSVolume {
++    IPodTouchNAND *nand;
++    uint32_t start;
++    uint32_t total_blocks;
++    uint8_t first_block[BLOCK_SIZE];
++    uint8_t *header;
++    uint8_t *bitmap;
++    uint32_t bitmap_blocks;
++    uint32_t next_block;
++    uint8_t *catalog_header;   /* the first node of the catalog */
++    uint32_t node_size;
++    GPtrArray *records;        /* sorted */
++    GByteArray *replaced;      /* extents which are unused once the new catalog is */
++    uint32_t now;
++    bool incomplete;           /* the guest has to repair something */
++} HFSVolume;
++
++typedef struct TarEntry {
++    char *path;
++    char *link;
++    char type;
++    uint32_t mode, uid, gid;
++    const uint8_t *data;
++    size_t size;
++} TarEntry;
++
++static bool read_block(HFSVolume *v, uint32_t block, void *data)
++{
++    return block < v->total_blocks &&
++           ipod_touch_nand_read_logical(v->nand, v->start + block, data);
++}
++
++static bool write_block(HFSVolume *v, uint32_t block, const void *data)
++{
++    return block < v->total_blocks &&
++           ipod_touch_nand_write_logical(v->nand, v->start + block, data);
++}
++
++static bool is_used(HFSVolume *v, uint32_t block)
++{
++    return v->bitmap[block / 8] & (0x80 >> (block % 8));
++}
++
++static bool mark(HFSVolume *v, uint32_t start, uint32_t count, bool used)
++{
++    if (start > v->total_blocks || count > v->total_blocks - start) {
++        return false;
++    }
++    for (; count; start++, count--) {
++        uint8_t bit = 0x80 >> (start % 8);
++
++        v->bitmap[start / 8] = used ? v->bitmap[start / 8] | bit : v->bitmap[start / 8] & ~bit;
++    }
++    return true;
++}
++
++/* Marks the blocks in up to eight extents, and counts them */
++static bool mark_extents(HFSVolume *v, const uint8_t *extents, bool used, uint32_t *count)
++{
++    int i;
++
++    for (i = 0; i < NUM_EXTENTS; i++, extents += 8) {
++        if (!mark(v, ldl_be_p(extents), ldl_be_p(extents + 4), used)) {
++            return false;
++        }
++        *count += ldl_be_p(extents + 4);
++    }
++    return true;
++}
++
++static bool allocate(HFSVolume *v, uint32_t count, uint32_t *start)
++{
++    uint32_t block = v->next_block, run = 0;
++    bool wrapped = false;
++
++    while (run < count) {
++        if (block == v->total_blocks) {
++            if (wrapped) {
++                return false;
++            }
++            wrapped = true;
++            block = run = 0;
++        }
++        run = is_used(v, block) ? 0 : run + 1;
++        block++;
++    }
++    *start = block - count;
++    v->next_block = block;
++    return mark(v, *start, count, true);
++}
++
++/* Reads a whole fork which has no more than eight extents */
++static uint8_t *read_fork(HFSVolume *v, const uint8_t *fork, uint32_t *blocks)
++{
++    uint32_t total = ldl_be_p(fork + FORK_BLOCKS), done = 0, i, j;
++    g_autofree uint8_t *data = NULL;
++
++    if (!total || total > v->total_blocks) {
++        return NULL;
++    }
++    data = g_try_malloc((size_t)total * BLOCK_SIZE);
++    if (!data) {
++        return NULL;
++    }
++    for (i = 0; i < NUM_EXTENTS; i++) {
++        uint32_t start = ldl_be_p(fork + FORK_EXTENTS + i * 8);
++        uint32_t count = ldl_be_p(fork + FORK_EXTENTS + i * 8 + 4);
++
++        if (count > total - done) {
++            return NULL;
++        }
++        for (j = 0; j < count; j++, done++) {
++            if (!read_block(v, start + j, data + (size_t)done * BLOCK_SIZE)) {
++                return NULL;
++            }
++        }
++    }
++    if (done != total) {
++        return NULL;
++    }
++    *blocks = total;
++    return g_steal_pointer(&data);
++}
++
++static int compare_keys(uint32_t parent_a, const uint16_t *a, unsigned length_a,
++                        uint32_t parent_b, const uint16_t *b, unsigned length_b)
++{
++    unsigned i;
++
++    if (parent_a != parent_b) {
++        return parent_a < parent_b ? -1 : 1;
++    }
++    for (i = 0; i < MIN(length_a, length_b); i++) {
++        if (a[i] != b[i]) {
++            return a[i] < b[i] ? -1 : 1;
++        }
++    }
++    return (int)length_a - (int)length_b;
++}
++
++/* Returns the index of a record, or of the one it would have to be inserted before */
++static bool find_record(HFSVolume *v, uint32_t parent, const uint16_t *name, unsigned length,
++                        unsigned *index)
++{
++    unsigned low = 0, high = v->records->len;
++
++    while (low < high) {
++        unsigned middle = (low + high) / 2;
++        Record *record = g_ptr_array_index(v->records, middle);
++        int order = compare_keys(record->parent, record->name, record->name_length,
++                                 parent, name, length);
++
++        if (!order) {
++            *index = middle;
++            return true;
++        }
++        if (order < 0) {
++            low = middle + 1;
++        } else {
++            high = middle;
++        }
++    }
++    *index = low;
++    return false;
++}
++
++static Record *lookup(HFSVolume *v, uint32_t parent, const uint16_t *name, unsigned length)
++{
++    unsigned index;
++
++    return find_record(v, parent, name, length, &index) ?
++           g_ptr_array_index(v->records, index) : NULL;
++}
++
++static Record *new_record(uint32_t parent, const uint16_t *name, unsigned length, unsigned size)
++{
++    Record *record = g_malloc0(sizeof(Record) + size);
++
++    record->parent = parent;
++    record->name_length = length;
++    if (length) {
++        memcpy(record->name, name, length * sizeof(uint16_t));
++    }
++    record->size = size;
++    return record;
++}
++
++static void insert_record(HFSVolume *v, Record *record)
++{
++    unsigned index;
++
++    if (find_record(v, record->parent, record->name, record->name_length, &index)) {
++        g_free(g_ptr_array_index(v->records, index));
++        g_ptr_array_index(v->records, index) = record;
++    } else {
++        g_ptr_array_insert(v->records, index, record);
++    }
++}
++
++/* Returns a record in a node, and how much of the node follows */
++static const uint8_t *node_record(HFSVolume *v, const uint8_t *node, uint32_t node_size,
++                                  unsigned index, unsigned *size)
++{
++    unsigned start = lduw_be_p(node + node_size - 2 * (index + 1));
++    unsigned end = lduw_be_p(node + node_size - 2 * (index + 2));
++
++    if (start < NODE_HEADER_SIZE || end < start + 2 ||
++        end > node_size - 2 * (lduw_be_p(node + NODE_NUM_RECORDS) + 1)) {
++        return NULL;
++    }
++    *size = end - start;
++    return node + start;
++}
++
++typedef bool (*LeafFunction)(HFSVolume *v, const uint8_t *record, unsigned size);
++
++/* Calls a function for all of the records in the leaves of a tree */
++static bool walk_leaves(HFSVolume *v, const uint8_t *tree, uint32_t blocks, LeafFunction function)
++{
++    uint32_t node_size = lduw_be_p(tree + BT_NODE_SIZE);
++    uint32_t node_index = ldl_be_p(tree + BT_FIRST_LEAF), previous = 0;
++    uint32_t num_nodes, visited = 0, num_records = 0, i;
++
++    if (tree[NODE_KIND] != KIND_HEADER || node_size < 512 || !is_power_of_2(node_size)) {
++        return false;
++    }
++    num_nodes = (uint64_t)blocks * BLOCK_SIZE / node_size;
++    while (node_index) {
++        const uint8_t *node = tree + (size_t)node_index * node_size;
++        unsigned count, size;
++
++        if (node_index >= num_nodes || visited++ > num_nodes || node[NODE_KIND] != KIND_LEAF ||
++            ldl_be_p(node + NODE_PREVIOUS) != previous) {
++            return false;
++        }
++        count = lduw_be_p(node + NODE_NUM_RECORDS);
++        if (2 * (count + 1) > node_size - NODE_HEADER_SIZE) {
++            return false;
++        }
++        for (i = 0; i < count; i++) {
++            const uint8_t *record = node_record(v, node, node_size, i, &size);
++
++            if (!record || !function(v, record, size)) {
++                return false;
++            }
++            num_records++;
++        }
++        previous = node_index;
++        node_index = ldl_be_p(node + NODE_NEXT);
++    }
++    return num_records == ldl_be_p(tree + BT_LEAF_RECORDS) &&
++           previous == ldl_be_p(tree + BT_LAST_LEAF);
++}
++
++/* Further extents of a file: key length, fork type, padding, file, first block */
++static bool visit_extents(HFSVolume *v, const uint8_t *record, unsigned size)
++{
++    uint32_t count = 0;
++
++    /* The catalog itself is not supposed to be this fragmented */
++    return size >= 12 + NUM_EXTENTS * 8 && lduw_be_p(record) == 10 &&
++           ldl_be_p(record + 4) >= 16 && mark_extents(v, record + 12, true, &count);
++}
++
++static bool visit_catalog(HFSVolume *v, const uint8_t *p, unsigned size)
++{
++    unsigned key_length = lduw_be_p(p), length, i, type;
++    Record *record;
++
++    if (key_length < 6 || key_length + 4 > size) {
++        return false;
++    }
++    length = lduw_be_p(p + 6);
++    if (length > MAX_NAME || key_length != 6 + length * 2) {
++        return false;
++    }
++    size -= key_length + 2;
++    record = new_record(ldl_be_p(p + 2), NULL, 0, size);
++    record->name_length = length;
++    for (i = 0; i < length; i++) {
++        record->name[i] = lduw_be_p(p + 8 + i * 2);
++    }
++    memcpy(record->data, p + key_length + 2, size);
++    g_ptr_array_add(v->records, record);
++
++    if (v->records->len > 1) {
++        Record *previous = g_ptr_array_index(v->records, v->records->len - 2);
++
++        if (compare_keys(previous->parent, previous->name, previous->name_length,
++                         record->parent, record->name, length) >= 0) {
++            return false;
++        }
++    }
++    type = lduw_be_p(record->data);
++    if (type == RECORD_FILE) {
++        uint32_t count = 0;
++
++        return size >= FILE_SIZE &&
++               mark_extents(v, record->data + CAT_DATA_FORK + FORK_EXTENTS, true, &count) &&
++               mark_extents(v, record->data + CAT_RESOURCE_FORK + FORK_EXTENTS, true, &count);
++    } else if (type == RECORD_FOLDER) {
++        return size >= FOLDER_SIZE;
++    }
++    return (type == RECORD_FOLDER_THREAD || type == RECORD_FILE_THREAD) && size >= 10;
++}
++
++typedef struct FolderItems {
++    uint32_t items, folders;
++} FolderItems;
++
++/* Corrects the numbers which follow from the records of the catalog */
++static void count_items(HFSVolume *v)
++{
++    g_autoptr(GHashTable) counts = g_hash_table_new_full(NULL, NULL, NULL, g_free);
++    uint32_t next_id = ldl_be_p(v->header + VH_NEXT_ID), files = 0, folders = 0;
++    unsigned i;
++
++    for (i = 0; i < v->records->len; i++) {
++        Record *record = g_ptr_array_index(v->records, i);
++        unsigned type = lduw_be_p(record->data);
++        FolderItems *items;
++
++        if (type != RECORD_FILE && type != RECORD_FOLDER) {
++            next_id = MAX(next_id, record->parent + 1);
++            continue;
++        }
++        next_id = MAX(next_id, ldl_be_p(record->data + CAT_ID) + 1);
++        items = g_hash_table_lookup(counts, GUINT_TO_POINTER(record->parent));
++        if (!items) {
++            items = g_new0(FolderItems, 1);
++            g_hash_table_insert(counts, GUINT_TO_POINTER(record->parent), items);
++        }
++        items->items++;
++        if (type == RECORD_FOLDER) {
++            items->folders++;
++            folders++;
++        } else {
++            files++;
++        }
++    }
++    for (i = 0; i < v->records->len; i++) {
++        Record *record = g_ptr_array_index(v->records, i);
++
++        if (lduw_be_p(record->data) == RECORD_FOLDER) {
++            FolderItems none = { 0 }, *items;
++
++            items = g_hash_table_lookup(counts,
++                                        GUINT_TO_POINTER(ldl_be_p(record->data + CAT_ID)));
++            items = items ?: &none;
++            stl_be_p(record->data + CAT_VALENCE, items->items);
++            if (lduw_be_p(record->data + CAT_FLAGS) & CAT_HAS_FOLDER_COUNT) {
++                stl_be_p(record->data + CAT_FOLDER_COUNT, items->folders);
++            }
++        }
++    }
++    stl_be_p(v->header + VH_NEXT_ID, next_id);
++    stl_be_p(v->header + VH_FILE_COUNT, files);
++    /* Without the root folder */
++    stl_be_p(v->header + VH_FOLDER_COUNT, folders - 1);
++}
++
++static bool open_volume(HFSVolume *v, IPodTouchNAND *nand, Error **errp)
++{
++    uint8_t page[BLOCK_SIZE];
++    g_autofree uint8_t *extents = NULL, *catalog = NULL;
++    uint32_t blocks, count = 0, i;
++    static const int special[] = {
++        VH_BITMAP, VH_EXTENTS, VH_CATALOG, VH_ATTRIBUTE_TREE, VH_STARTUP
++    };
++
++    memset(v, 0, sizeof(*v));
++    v->nand = nand;
++    v->now = time(NULL) + UNIX_TO_HFS_TIME;
++    v->records = g_ptr_array_new_with_free_func(g_free);
++    v->replaced = g_byte_array_new();
++
++    if (!ipod_touch_nand_read_logical(nand, GPT_FIRST_ENTRY_PAGE, page)) {
++        goto unknown;
++    }
++    v->start = ldl_le_p(page + GPT_ENTRY_FIRST);
++    v->total_blocks = 1;
++    if (!read_block(v, 0, v->first_block)) {
++        goto unknown;
++    }
++    v->header = v->first_block + VH_OFFSET;
++    if (memcmp(v->header, "HX\0\5", 4) || ldl_be_p(v->header + VH_BLOCK_SIZE) != BLOCK_SIZE ||
++        (ldl_be_p(v->header + VH_ATTRIBUTES) & VH_JOURNALED)) {
++        goto unknown;
++    }
++    v->total_blocks = ldl_be_p(v->header + VH_TOTAL_BLOCKS);
++    v->bitmap = read_fork(v, v->header + VH_BITMAP, &v->bitmap_blocks);
++    if (!v->bitmap || (uint64_t)v->bitmap_blocks * BITS_PER_BLOCK < v->total_blocks) {
++        goto damaged;
++    }
++    for (i = 0; i < ARRAY_SIZE(special); i++) {
++        if (!mark_extents(v, v->header + special[i] + FORK_EXTENTS, true, &count)) {
++            goto damaged;
++        }
++    }
++
++    extents = read_fork(v, v->header + VH_EXTENTS, &blocks);
++    if (!extents || !walk_leaves(v, extents, blocks, visit_extents)) {
++        goto damaged;
++    }
++    catalog = read_fork(v, v->header + VH_CATALOG, &blocks);
++    if (!catalog) {
++        goto damaged;
++    }
++    if (catalog[BT_COMPARE_TYPE] != COMPARE_BINARY) {
++        goto unknown;
++    }
++    if (!walk_leaves(v, catalog, blocks, visit_catalog)) {
++        goto damaged;
++    }
++    count_items(v);
++    v->node_size = lduw_be_p(catalog + BT_NODE_SIZE);
++    v->catalog_header = g_memdup2(catalog, v->node_size);
++    return true;
++
++unknown:
++    error_setg(errp, "the iPod has an unknown kind of file system");
++    return false;
++damaged:
++    error_setg(errp, "the file system of the iPod is damaged");
++    return false;
++}
++
++static void close_volume(HFSVolume *v)
++{
++    g_ptr_array_unref(v->records);
++    g_byte_array_unref(v->replaced);
++    g_free(v->bitmap);
++    g_free(v->catalog_header);
++}
++
++typedef struct TreeLevel {
++    GByteArray *nodes;
++    unsigned used;         /* bytes in the last node */
++    unsigned count;        /* records in the last node */
++} TreeLevel;
++
++static uint8_t *last_node(HFSVolume *v, GByteArray *nodes)
++{
++    return nodes->data + nodes->len - v->node_size;
++}
++
++/*
++ * Adds a level to the new catalog. For the leaves, children is NULL and the records
++ * are the ones of the volume. Otherwise there is one for the first key of each child.
++ * Returns the first keys of the new nodes.
++ */
++static GArray *add_level(HFSVolume *v, GByteArray *nodes, unsigned height, GArray *children,
++                         uint32_t *first_node)
++{
++    typedef struct Child { Record *key; uint32_t node; } Child;
++    GArray *result = g_array_new(false, false, sizeof(Child));
++    unsigned total = children ? children->len : v->records->len;
++    unsigned used = 0, count = 0, i, j;
++    /* Leave some room, so that the guest does not have to split each one of them */
++    unsigned limit = v->node_size - v->node_size / 8;
++
++    *first_node = nodes->len / v->node_size;
++    for (i = 0; i < total; i++) {
++        Child *child = children ? &g_array_index(children, Child, i) : NULL;
++        Record *record = child ? child->key : g_ptr_array_index(v->records, i);
++        unsigned key_size = 8 + record->name_length * 2;
++        unsigned size = key_size + (child ? 4 : ROUND_UP(record->size, 2));
++        uint8_t *node, *p;
++
++        if (!count || used + size + 2 * (count + 2) > limit) {
++            uint32_t index = nodes->len / v->node_size;
++            Child entry = { record, index };
++
++            if (count) {
++                stl_be_p(last_node(v, nodes) + NODE_NEXT, index);
++            }
++            g_byte_array_set_size(nodes, nodes->len + v->node_size);
++            node = last_node(v, nodes);
++            memset(node, 0, v->node_size);
++            stl_be_p(node + NODE_PREVIOUS, count ? index - 1 : 0);
++            node[NODE_KIND] = child ? KIND_INDEX : KIND_LEAF;
++            node[NODE_HEIGHT] = height;
++            used = NODE_HEADER_SIZE;
++            count = 0;
++            stw_be_p(node + v->node_size - 2, used);
++            g_array_append_val(result, entry);
++        }
++        node = last_node(v, nodes);
++        p = node + used;
++        stw_be_p(p, key_size - 2);
++        stl_be_p(p + 2, record->parent);
++        stw_be_p(p + 6, record->name_length);
++        for (j = 0; j < record->name_length; j++) {
++            stw_be_p(p + 8 + j * 2, record->name[j]);
++        }
++        if (child) {
++            stl_be_p(p + key_size, child->node);
++        } else {
++            memcpy(p + key_size, record->data, record->size);
++        }
++        used += size;
++        count++;
++        stw_be_p(node + NODE_NUM_RECORDS, count);
++        stw_be_p(node + v->node_size - 2 * (count + 1), used);
++    }
++    return result;
++}
++
++static GByteArray *build_catalog(HFSVolume *v)
++{
++    GByteArray *nodes = g_byte_array_new();
++    uint32_t first_leaf, last_leaf, first, num_nodes, used_nodes, i;
++    unsigned depth = 1;
++    GArray *level;
++    uint8_t *header;
++
++    g_byte_array_append(nodes, v->catalog_header, v->node_size);
++    level = add_level(v, nodes, depth, NULL, &first_leaf);
++    last_leaf = nodes->len / v->node_size - 1;
++    first = first_leaf;
++    while (level->len > 1) {
++        GArray *parents = add_level(v, nodes, ++depth, level, &first);
++
++        g_array_unref(level);
++        level = parents;
++    }
++    g_array_unref(level);
++
++    /* A quarter more for what the guest adds */
++    used_nodes = nodes->len / v->node_size;
++    num_nodes = ROUND_UP(used_nodes + used_nodes / 4,
++                         MAX(BLOCK_SIZE / v->node_size, 1));
++    if (num_nodes > (v->node_size - BT_MAP - 8) * 8) {
++        g_byte_array_unref(nodes);
++        return NULL;
++    }
++    g_byte_array_set_size(nodes, num_nodes * v->node_size);
++    memset(nodes->data + used_nodes * v->node_size, 0, (num_nodes - used_nodes) * v->node_size);
++
++    header = nodes->data;
++    stl_be_p(header + NODE_NEXT, 0);
++    stw_be_p(header + BT_DEPTH, depth);
++    stl_be_p(header + BT_ROOT, first);
++    stl_be_p(header + BT_LEAF_RECORDS, v->records->len);
++    stl_be_p(header + BT_FIRST_LEAF, first_leaf);
++    stl_be_p(header + BT_LAST_LEAF, last_leaf);
++    stl_be_p(header + BT_TOTAL_NODES, num_nodes);
++    stl_be_p(header + BT_FREE_NODES, num_nodes - used_nodes);
++    memset(header + BT_MAP, 0, v->node_size - BT_MAP - 8);
++    for (i = 0; i < used_nodes; i++) {
++        header[BT_MAP + i / 8] |= 0x80 >> (i % 8);
++    }
++    return nodes;
++}
++
++/* Writes data to newly allocated blocks and fills in the fork */
++static bool write_fork(HFSVolume *v, uint8_t *fork, const uint8_t *data, size_t size,
++                       Error **errp)
++{
++    uint32_t blocks = DIV_ROUND_UP(size, BLOCK_SIZE), start = 0, i;
++    uint8_t block[BLOCK_SIZE];
++
++    memset(fork + FORK_BLOCKS, 0, FORK_SIZE - FORK_BLOCKS);
++    stq_be_p(fork, size);
++    if (!blocks) {
++        return true;
++    }
++    if (!allocate(v, blocks, &start)) {
++        error_setg(errp, "there is not enough space on the iPod");
++        return false;
++    }
++    for (i = 0; i < blocks; i++) {
++        size_t offset = (size_t)i * BLOCK_SIZE, length = MIN(size - offset, BLOCK_SIZE);
++
++        memcpy(block, data + offset, length);
++        memset(block + length, 0, BLOCK_SIZE - length);
++        if (!write_block(v, start + i, block)) {
++            error_setg(errp, "could not write to the file with the NAND changes");
++            return false;
++        }
++    }
++    stl_be_p(fork + FORK_BLOCKS, blocks);
++    stl_be_p(fork + FORK_EXTENTS, start);
++    stl_be_p(fork + FORK_EXTENTS + 4, blocks);
++    return true;
++}
++
++static bool commit(HFSVolume *v, Error **errp)
++{
++    GByteArray *catalog = build_catalog(v);
++    uint8_t *old = v->header + VH_CATALOG, fork[FORK_SIZE], last[BLOCK_SIZE] = { 0 };
++    uint32_t free_blocks = 0, count = 0, block, i, n;
++    bool ok;
++
++    if (!catalog) {
++        error_setg(errp, "there are too many files on the iPod");
++        return false;
++    }
++    memcpy(fork, old, FORK_SIZE);
++    ok = write_fork(v, fork, catalog->data, catalog->len, errp);
++    g_byte_array_unref(catalog);
++    if (!ok) {
++        return false;
++    }
++    mark_extents(v, old + FORK_EXTENTS, false, &count);
++    for (i = 0; i < v->replaced->len; i += NUM_EXTENTS * 8) {
++        mark_extents(v, v->replaced->data + i, false, &count);
++    }
++    memcpy(old, fork, FORK_SIZE);
++
++    for (i = 0; i < v->total_blocks; i++) {
++        free_blocks += !is_used(v, i);
++    }
++    stl_be_p(v->header + VH_FREE_BLOCKS, free_blocks);
++    stl_be_p(v->header + VH_MODIFY_DATE, v->now);
++    if (v->incomplete) {
++        stl_be_p(v->header + VH_ATTRIBUTES,
++                 ldl_be_p(v->header + VH_ATTRIBUTES) & ~VH_UNMOUNTED);
++    }
++    memcpy(last + VH_ALT_OFFSET, v->header, VH_SIZE);
++
++    /*
++     * From the first of these writes on, the new files are there. If the bitmap does
++     * not make it any more, it is only wrong about the old catalog and the new files.
++     */
++    if (!write_block(v, 0, v->first_block)) {
++        goto fail;
++    }
++    for (i = 0, n = 0; i < NUM_EXTENTS && n < v->bitmap_blocks; i++) {
++        const uint8_t *extent = v->header + VH_BITMAP + FORK_EXTENTS + i * 8;
++
++        for (block = 0; block < ldl_be_p(extent + 4) && n < v->bitmap_blocks; block++, n++) {
++            if (!write_block(v, ldl_be_p(extent) + block, v->bitmap + n * BLOCK_SIZE)) {
++                goto fail;
++            }
++        }
++    }
++    if (write_block(v, v->total_blocks - 1, last)) {
++        return true;
++    }
++fail:
++    error_setg(errp, "could not write to the file with the NAND changes");
++    return false;
++}
++
++static void add_to_count(uint8_t *p, int difference)
++{
++    stl_be_p(p, ldl_be_p(p) + difference);
++}
++
++/* Adds a file or folder and its thread record to a folder */
++static Record *add_item(HFSVolume *v, uint32_t parent_id, const uint16_t *name, unsigned length,
++                        bool folder, uint32_t mode)
++{
++    uint32_t id = ldl_be_p(v->header + VH_NEXT_ID);
++    Record *record = new_record(parent_id, name, length, folder ? FOLDER_SIZE : FILE_SIZE);
++    Record *thread = new_record(id, NULL, 0, 10 + length * 2);
++    Record *parent_thread = lookup(v, parent_id, NULL, 0), *parent;
++    uint16_t parent_name[MAX_NAME];
++    unsigned parent_length, i;
++    bool has_folder_count;
++
++    /* The record of the parent has its own parent and name as the key */
++    parent_length = MIN(lduw_be_p(parent_thread->data + 8), MAX_NAME);
++    for (i = 0; i < parent_length; i++) {
++        parent_name[i] = lduw_be_p(parent_thread->data + 10 + i * 2);
++    }
++    parent = lookup(v, ldl_be_p(parent_thread->data + 4), parent_name, parent_length);
++    has_folder_count = lduw_be_p(parent->data + CAT_FLAGS) & CAT_HAS_FOLDER_COUNT;
++    add_to_count(parent->data + CAT_VALENCE, 1);
++    if (folder && has_folder_count) {
++        add_to_count(parent->data + CAT_FOLDER_COUNT, 1);
++    }
++
++    stw_be_p(record->data, folder ? RECORD_FOLDER : RECORD_FILE);
++    stw_be_p(record->data + CAT_FLAGS,
++             !folder ? CAT_HAS_THREAD : has_folder_count ? CAT_HAS_FOLDER_COUNT : 0);
++    stl_be_p(record->data + CAT_ID, id);
++    for (i = 0; i < 4; i++) {
++        stl_be_p(record->data + CAT_DATES + i * 4, v->now);
++    }
++    stw_be_p(record->data + CAT_MODE, mode);
++    if (!folder) {
++        stl_be_p(record->data + CAT_LINK_COUNT, 1);
++    }
++
++    stw_be_p(thread->data, folder ? RECORD_FOLDER_THREAD : RECORD_FILE_THREAD);
++    stl_be_p(thread->data + 4, parent_id);
++    stw_be_p(thread->data + 8, length);
++    for (i = 0; i < length; i++) {
++        stw_be_p(thread->data + 10 + i * 2, name[i]);
++    }
++    insert_record(v, record);
++    insert_record(v, thread);
++    stl_be_p(v->header + VH_NEXT_ID, id + 1);
++    add_to_count(v->header + (folder ? VH_FOLDER_COUNT : VH_FILE_COUNT), 1);
++    return record;
++}
++
++/* Reads the target of a symbolic link */
++static char *read_link(HFSVolume *v, Record *record)
++{
++    uint8_t block[BLOCK_SIZE];
++    uint64_t size = ldq_be_p(record->data + CAT_DATA_FORK);
++
++    if (size == 0 || size >= BLOCK_SIZE ||
++        !read_block(v, ldl_be_p(record->data + CAT_DATA_FORK + FORK_EXTENTS), block)) {
++        return NULL;
++    }
++    return g_strndup((char *)block, size);
++}
++
++/*
++ * Finds what a path refers to, following links in all but the last component. Creates
++ * missing folders. Returns the folder that it is in, and its name there.
++ */
++static bool resolve(HFSVolume *v, const char *path, uint32_t *parent_id, uint16_t *name,
++                    unsigned *length, Error **errp)
++{
++    g_autofree char *rest = g_strdup(path);
++    /* The folders on the way here, for ".." */
++    g_autoptr(GArray) parents = g_array_new(false, false, sizeof(uint32_t));
++    uint32_t folder = ROOT_FOLDER;
++    unsigned links = 0, i;
++
++    *length = 0;
++    for (;;) {
++        char *component = rest + strspn(rest, "/"), *end = component + strcspn(component, "/");
++        g_autofree char *remaining = g_strdup(end + strspn(end, "/"));
++        Record *record;
++        uint32_t mode;
++
++        *end = '\0';
++        if (!*component || !strcmp(component, ".")) {
++            if (!*remaining) {
++                *parent_id = folder;
++                return true;
++            }
++            goto next;
++        }
++        if (!strcmp(component, "..")) {
++            if (parents->len) {
++                folder = g_array_index(parents, uint32_t, parents->len - 1);
++                g_array_set_size(parents, parents->len - 1);
++            }
++            goto next;
++        }
++        *length = strlen(component);
++        if (*length > MAX_NAME) {
++            goto bad;
++        }
++        for (i = 0; i < *length; i++) {
++            /* Others would have to be converted and decomposed */
++            if (component[i] & 0x80) {
++                goto bad;
++            }
++            name[i] = component[i] == ':' ? '/' : component[i];
++        }
++        if (!*remaining) {
++            *parent_id = folder;
++            return true;
++        }
++
++        record = lookup(v, folder, name, *length);
++        if (!record) {
++            record = add_item(v, folder, name, *length, true, S_IFDIR | 0755);
++        }
++        mode = lduw_be_p(record->data + CAT_MODE);
++        if (lduw_be_p(record->data) == RECORD_FOLDER) {
++            g_array_append_val(parents, folder);
++            folder = ldl_be_p(record->data + CAT_ID);
++        } else if ((mode & S_IFMT) == S_IFLNK && ++links <= MAX_LINKS) {
++            g_autofree char *target = read_link(v, record);
++            char *joined;
++
++            if (!target) {
++                goto bad;
++            }
++            if (*target == '/') {
++                folder = ROOT_FOLDER;
++                g_array_set_size(parents, 0);
++            }
++            joined = g_strdup_printf("%s/%s", target, remaining);
++            g_free(remaining);
++            remaining = joined;
++        } else {
++            goto bad;
++        }
++next:
++        *length = 0;
++        g_free(rest);
++        rest = g_steal_pointer(&remaining);
++    }
++bad:
++    error_setg(errp, "could not create %s on the iPod", path);
++    return false;
++}
++
++static bool install_entry(HFSVolume *v, const TarEntry *entry, Error **errp)
++{
++    bool folder = entry->type == '5', link = entry->type == '2';
++    uint32_t type = folder ? S_IFDIR : link ? S_IFLNK : S_IFREG, parent, count = 0;
++    uint16_t name[MAX_NAME];
++    unsigned length;
++    Record *record;
++
++    if (!resolve(v, entry->path, &parent, name, &length, errp)) {
++        return false;
++    }
++    if (!length) {
++        return true;
++    }
++    record = lookup(v, parent, name, length);
++    if (record && folder) {
++        /* Also if it is a link, like /etc. Leave its owner and permissions. */
++        return true;
++    }
++    if (record && lduw_be_p(record->data) != RECORD_FILE) {
++        error_setg(errp, "%s is a folder on the iPod", entry->path);
++        return false;
++    }
++    if (record) {
++        int i, fork;
++
++        for (fork = CAT_DATA_FORK; fork <= CAT_RESOURCE_FORK;
++             fork += CAT_RESOURCE_FORK - CAT_DATA_FORK) {
++            const uint8_t *extents = record->data + fork + FORK_EXTENTS;
++
++            g_byte_array_append(v->replaced, extents, NUM_EXTENTS * 8);
++            for (i = 0, count = 0; i < NUM_EXTENTS; i++) {
++                count += ldl_be_p(extents + i * 8 + 4);
++            }
++            /* The guest gets back the blocks in further extents */
++            v->incomplete |= count != ldl_be_p(record->data + fork + FORK_BLOCKS);
++            memset(record->data + fork, 0, FORK_SIZE);
++        }
++        for (i = 1; i < 4; i++) {
++            stl_be_p(record->data + CAT_DATES + i * 4, v->now);
++        }
++        memset(record->data + CAT_FINDER_TYPE, 0, 8);
++    } else {
++        record = add_item(v, parent, name, length, folder, 0);
++    }
++    stl_be_p(record->data + CAT_OWNER, entry->uid);
++    stl_be_p(record->data + CAT_GROUP, entry->gid);
++    stw_be_p(record->data + CAT_MODE, type | (entry->mode & 07777));
++    if (link) {
++        memcpy(record->data + CAT_FINDER_TYPE, "slnkrhap", 8);
++        return write_fork(v, record->data + CAT_DATA_FORK, (uint8_t *)entry->link,
++                          strlen(entry->link), errp);
++    }
++    return folder || write_fork(v, record->data + CAT_DATA_FORK, entry->data, entry->size, errp);
++}
++
++static uint64_t read_octal(const char *p, size_t size)
++{
++    g_autofree char *text = g_strndup(p, size);
++
++    return g_ascii_strtoull(text, NULL, 8);
++}
++
++static void clear_entry(TarEntry *entry)
++{
++    g_free(entry->path);
++    g_free(entry->link);
++}
++
++/* Reads the files in the archive. Hard links become copies. */
++static GArray *read_tar(const uint8_t *tar, size_t size, Error **errp)
++{
++    GArray *entries = g_array_new(false, true, sizeof(TarEntry));
++    g_autofree char *long_path = NULL, *long_link = NULL;
++    size_t offset = 0;
++
++    g_array_set_clear_func(entries, (GDestroyNotify)clear_entry);
++    while (size - offset >= 512 && tar[offset]) {
++        const char *header = (const char *)tar + offset;
++        uint64_t length = read_octal(header + 124, 12);
++        TarEntry entry = {
++            .type = header[156],
++            .mode = read_octal(header + 100, 8),
++            .uid = read_octal(header + 108, 8),
++            .gid = read_octal(header + 116, 8),
++            .data = tar + offset + 512,
++            .size = length,
++        };
++        unsigned i;
++
++        if (memcmp(header + 257, "ustar", 5) || length > size - offset - 512) {
++            goto bad;
++        }
++        offset = MIN(size, offset + 512 + ROUND_UP(length, 512));
++        if (entry.type == 'L' || entry.type == 'K') {
++            char **text = entry.type == 'L' ? &long_path : &long_link;
++
++            g_free(*text);
++            *text = g_strndup((const char *)entry.data, length);
++            continue;
++        }
++        entry.path = long_path ? g_steal_pointer(&long_path) : g_strndup(header, 100);
++        entry.link = long_link ? g_steal_pointer(&long_link) : g_strndup(header + 157, 100);
++        if (entry.type == '1') {
++            for (i = 0; i < entries->len; i++) {
++                TarEntry *target = &g_array_index(entries, TarEntry, i);
++
++                if (!strcmp(target->path, entry.link) && target->type != '5') {
++                    entry.type = target->type;
++                    entry.data = target->data;
++                    entry.size = target->size;
++                    g_free(entry.link);
++                    entry.link = g_strdup(target->link);
++                    break;
++                }
++            }
++        }
++        if (!entry.type) {
++            entry.type = '0';
++        }
++        if (!strchr("025", entry.type) ||
++            /* The ustar format's own way for long paths */
++            (header[345] && !memcmp(header + 257, "ustar\0", 6))) {
++            clear_entry(&entry);
++            goto bad;
++        }
++        g_array_append_val(entries, entry);
++    }
++    return entries;
++bad:
++    error_setg(errp, "the archive has an unsupported format");
++    g_array_unref(entries);
++    return NULL;
++}
++
++bool ipod_touch_hfs_install(IPodTouchNAND *nand, const uint8_t *tar, size_t size, Error **errp)
++{
++    HFSVolume volume;
++    GArray *entries;
++    unsigned i;
++    bool ok;
++
++    entries = read_tar(tar, size, errp);
++    if (!entries) {
++        return false;
++    }
++    ok = open_volume(&volume, nand, errp);
++    for (i = 0; ok && i < entries->len; i++) {
++        ok = install_entry(&volume, &g_array_index(entries, TarEntry, i), errp);
++    }
++    ok = ok && commit(&volume, errp);
++    close_volume(&volume);
++    g_array_unref(entries);
++    return ok;
++}
+diff --git a/hw/arm/ipod_touch_nand.c b/hw/arm/ipod_touch_nand.c
+index da477ca..3b3ff2d 100644
+--- a/hw/arm/ipod_touch_nand.c
++++ b/hw/arm/ipod_touch_nand.c
+@@ -15,7 +15,9 @@
+  * that the driver keeps track of unnecessary, and makes it safe to kill the
+  * emulator at any time. The file with the changes contains:
+  *
+- *   magic            8 bytes, followed by zeros up to 4096 bytes
++ *   magic            8 bytes
++ *   installed        the names of the archives that were installed, each with a zero
++ *                    at the end, and more zeros up to 4096 bytes
+  *   table            one 32-bit little-endian entry per logical page:
+  *                    0 if it did not change, or else the number of its slot + 1
+  *   slots            4096 bytes each
+@@ -33,6 +35,7 @@
+ #include "qemu/error-report.h"
+ #include "qapi/error.h"
+ #include "hw/arm/ipod_touch_nand.h"
++#include "hw/arm/ipod_touch_hfs.h"
+ #include <zlib.h>
+ 
+ /* A virtual block consists of two blocks of each chip */
+@@ -467,6 +470,76 @@ bool ipod_touch_nand_open(IPodTouchNAND *nand, const char *path, const char *cha
+     return true;
+ }
+ 
++bool ipod_touch_nand_read_logical(IPodTouchNAND *nand, uint32_t lpage, uint8_t *data)
++{
++    uint8_t meta[NAND_BYTES_PER_META];
++
++    if (lpage >= NUM_LOGICAL_PAGES) {
++        return false;
++    }
++    read_logical(nand, lpage, data, meta);
++    return true;
++}
++
++bool ipod_touch_nand_write_logical(IPodTouchNAND *nand, uint32_t lpage, const uint8_t *data)
++{
++    return lpage < NUM_LOGICAL_PAGES && save_page(nand, lpage, data);
++}
++
++bool ipod_touch_nand_install(IPodTouchNAND *nand, const char *name, const uint8_t *tar,
++                             size_t size, Error **errp)
++{
++    char header[HEADER_SIZE + 1] = { 0 }, *entry = header + sizeof(magic);
++
++    if (!read_at(nand->changes_fd, header, HEADER_SIZE, 0)) {
++        error_setg(errp, "could not read the NAND changes");
++        return false;
++    }
++    while (*entry && strcmp(entry, name)) {
++        entry += strlen(entry) + 1;
++    }
++    if (*entry) {
++        return true;
++    }
++    if (entry + strlen(name) + 1 >= header + HEADER_SIZE) {
++        error_setg(errp, "too many archives were installed");
++        return false;
++    }
++    if (!ipod_touch_hfs_install(nand, tar, size, errp)) {
++        error_prepend(errp, "could not install %s: ", name);
++        return false;
++    }
++    if (!write_at(nand->changes_fd, name, strlen(name) + 1, entry - header)) {
++        error_setg_errno(errp, errno, "could not write the NAND changes");
++        return false;
++    }
++    return true;
++}
++
++bool ipod_touch_nand_install_files(IPodTouchNAND *nand, const char *paths, Error **errp)
++{
++    g_auto(GStrv) list = g_strsplit(paths, ":", -1);
++    char **path;
++
++    for (path = list; *path; path++) {
++        g_autofree char *name = g_path_get_basename(*path), *tar = NULL;
++        g_autoptr(GError) error = NULL;
++        size_t size;
++
++        if (!**path) {
++            continue;
++        }
++        if (!g_file_get_contents(*path, &tar, &size, &error)) {
++            error_setg(errp, "%s", error->message);
++            return false;
++        }
++        if (!ipod_touch_nand_install(nand, name, (uint8_t *)tar, size, errp)) {
++            return false;
++        }
++    }
++    return true;
++}
++
+ static void free_other(IPodTouchNANDBlock *block)
+ {
+     int i;
+diff --git a/hw/arm/ipod_touch_tls.c b/hw/arm/ipod_touch_tls.c
+new file mode 100644
+index 0000000..6c86293
+--- /dev/null
++++ b/hw/arm/ipod_touch_tls.c
+@@ -0,0 +1,904 @@
++/*
++ * Secure connections for the iPod Touch
++ *
++ * iPhone OS 2 knows TLS 1.0 and certificates that are signed with SHA-1, neither of
++ * which web servers accept or have any more. So do not let it connect to them itself.
++ * Its connections to the ports for that end here. This makes the actual connection, checks the
++ * certificate of the server against current root certificates, and makes a certificate
++ * for the same name that the guest understands. That one is signed by an authority which
++ * is created for this guest, and which nothing else trusts. If the server's certificate
++ * is not valid, the guest gets one that it does not trust either, and warns its user.
++ *
++ * The guest does not say which name it connects to. To know, give it a different address
++ * for each name that it looks up, and translate between those and the actual addresses.
++ */
++#include "qemu/osdep.h"
++#include "qemu/bswap.h"
++#include "qemu/error-report.h"
++#include "qemu/main-loop.h"
++#include "qemu/sockets.h"
++#include "qemu/thread.h"
++#include "qapi/error.h"
++#include "hw/arm/ipod_touch_tls.h"
++#include <mbedtls/ctr_drbg.h>
++#include <mbedtls/entropy.h>
++#include <mbedtls/oid.h>
++#include <mbedtls/sha1.h>
++#include <mbedtls/ssl.h>
++#include <mbedtls/x509_crt.h>
++#include <poll.h>
++
++#define DNS_PORT             53
++#define PROTOCOL_TCP         6
++#define PROTOCOL_UDP         17
++#define TCP_SYN              0x02
++#define TCP_ACK              0x10
++
++/* The network in the emulator, where this is the address of the host */
++#define HOST_ADDRESS         0x0a000202
++/* 198.18.0.0/15 is not in use on the internet */
++#define FIRST_NAME_ADDRESS   0xc6120001
++#define MAX_NAMES            65536
++#define MAX_LISTENERS        48
++
++#define CONNECT_TIMEOUT      15000
++#define HANDSHAKE_TIMEOUT    30000
++#define IDLE_TIMEOUT         300000
++
++#define AUTHORITY_NAME       "O=iPod QEMU,CN=iPod QEMU Authority"
++#define UNTRUSTED_NAME       "O=iPod QEMU,CN=Invalid Certificate"
++#define TRUST_STORE_PATH     "private/var/Keychains/TrustStore.sqlite3"
++#define PAGE_SIZE            4096
++
++/* Where connections are secure from the start: web, sending mail, IMAP and POP3 */
++static const uint16_t secure_ports[] = { 443, 465, 993, 995 };
++
++typedef struct Name {
++    char *name;
++    uint32_t address;        /* the actual one */
++} Name;
++
++/* Accepts the connections to a port of a name */
++typedef struct Listener {
++    IPodTouchTLS *tls;
++    Name *name;
++    uint16_t server_port;
++    uint16_t port;
++    int fd;
++} Listener;
++
++/* What a port of the guest is connected to */
++typedef struct Flow {
++    uint32_t name_address;   /* as the guest sees it, or 0 */
++    uint32_t address;
++    uint16_t name_port;
++    uint16_t port;
++} Flow;
++
++struct IPodTouchTLS {
++    mbedtls_entropy_context entropy;
++    mbedtls_ctr_drbg_context random;
++    mbedtls_x509_crt roots;
++    mbedtls_x509_crt authority;
++    mbedtls_pk_context key;
++    mbedtls_ssl_config client;
++    GPtrArray *names;
++    GHashTable *by_name;
++    GPtrArray *listeners;    /* the last used one is at the end */
++    Flow *flows[2];
++};
++
++typedef struct Connection {
++    IPodTouchTLS *tls;
++    char *name;
++    uint32_t address;
++    uint16_t port;
++    int guest, server;
++} Connection;
++
++/* Certificates */
++
++static int write_certificate(IPodTouchTLS *tls, const char *name, bool trusted, bool authority,
++                             uint8_t *der, size_t size)
++{
++    mbedtls_x509write_cert certificate;
++    mbedtls_mpi serial;
++    uint8_t random[16];
++    char from[16] = "20200101000000", to[16] = "20491231235959";
++    int ret;
++
++    mbedtls_x509write_crt_init(&certificate);
++    mbedtls_mpi_init(&serial);
++    mbedtls_x509write_crt_set_version(&certificate, MBEDTLS_X509_CRT_VERSION_3);
++    mbedtls_x509write_crt_set_md_alg(&certificate, MBEDTLS_MD_SHA1);
++    mbedtls_x509write_crt_set_subject_key(&certificate, &tls->key);
++    mbedtls_x509write_crt_set_issuer_key(&certificate, &tls->key);
++
++    if (!authority) {
++        time_t now = time(NULL), start = now - 7 * 86400, end = now + 365 * 86400;
++        struct tm tm;
++
++        strftime(from, sizeof(from), "%Y%m%d%H%M%S", gmtime_r(&start, &tm));
++        strftime(to, sizeof(to), "%Y%m%d%H%M%S", gmtime_r(&end, &tm));
++    }
++    ret = mbedtls_ctr_drbg_random(&tls->random, random, sizeof(random));
++    random[0] = (random[0] & 0x7f) | 0x40;
++    ret = ret ?: mbedtls_mpi_read_binary(&serial, random, sizeof(random));
++    ret = ret ?: mbedtls_x509write_crt_set_serial(&certificate, &serial);
++    ret = ret ?: mbedtls_x509write_crt_set_validity(&certificate, from, to);
++    ret = ret ?: mbedtls_x509write_crt_set_issuer_name(&certificate, trusted ? AUTHORITY_NAME
++                                                                           : UNTRUSTED_NAME);
++    ret = ret ?: mbedtls_x509write_crt_set_basic_constraints(&certificate, authority, -1);
++    if (authority) {
++        ret = ret ?: mbedtls_x509write_crt_set_subject_name(&certificate, AUTHORITY_NAME);
++    } else {
++        g_autofree char *subject = g_strdup_printf("CN=%.64s", name);
++        g_autoptr(GByteArray) names = g_byte_array_new();
++        size_t length = strlen(name);
++        /* A sequence with one DNS name, of up to 253 characters. Uses the long form of the
++         * lengths where it is needed, which the encoding demands. */
++        uint8_t short_header[] = { 0x30, length + 2, 0x82, length };
++        uint8_t long_header[] = { 0x30, 0x82, (length + 3) >> 8, length + 3, 0x82, 0x81, length };
++
++        if (length + 2 < 0x80) {
++            g_byte_array_append(names, short_header, sizeof(short_header));
++        } else if (length < 0x80) {
++            uint8_t header[] = { 0x30, 0x81, length + 2, 0x82, length };
++
++            g_byte_array_append(names, header, sizeof(header));
++        } else if (length + 3 < 0x100) {
++            uint8_t header[] = { 0x30, 0x81, length + 3, 0x82, 0x81, length };
++
++            g_byte_array_append(names, header, sizeof(header));
++        } else {
++            g_byte_array_append(names, long_header, sizeof(long_header));
++        }
++        g_byte_array_append(names, (const uint8_t *)name, length);
++        ret = ret ?: mbedtls_x509write_crt_set_subject_name(&certificate, subject);
++        ret = ret ?: mbedtls_x509write_crt_set_extension(&certificate,
++                                                         MBEDTLS_OID_SUBJECT_ALT_NAME,
++                                                         MBEDTLS_OID_SIZE(
++                                                             MBEDTLS_OID_SUBJECT_ALT_NAME),
++                                                         0, names->data, names->len);
++    }
++    /* This writes to the end of the buffer */
++    ret = ret ?: mbedtls_x509write_crt_der(&certificate, der, size, mbedtls_ctr_drbg_random,
++                                           &tls->random);
++    if (ret > 0) {
++        memmove(der, der + size - ret, ret);
++    }
++    mbedtls_mpi_free(&serial);
++    mbedtls_x509write_crt_free(&certificate);
++    return ret;
++}
++
++static bool create_authority(IPodTouchTLS *tls, const char *path)
++{
++    g_autofree uint8_t *der = g_malloc(PAGE_SIZE), *key = g_malloc(PAGE_SIZE);
++    g_autofree char *temporary = g_strconcat(path, ".new", NULL);
++    int fd, size, key_size;
++    uint32_t sizes[2];
++    bool ok;
++
++    if (mbedtls_pk_setup(&tls->key, mbedtls_pk_info_from_type(MBEDTLS_PK_RSA)) ||
++        mbedtls_rsa_gen_key(mbedtls_pk_rsa(tls->key), mbedtls_ctr_drbg_random, &tls->random,
++                            2048, 65537)) {
++        return false;
++    }
++    size = write_certificate(tls, NULL, true, true, der, PAGE_SIZE);
++    /* Like the certificate, but this one stays at the end of the buffer */
++    key_size = mbedtls_pk_write_key_der(&tls->key, key, PAGE_SIZE);
++    if (size <= 0 || key_size <= 0 ||
++        mbedtls_x509_crt_parse_der(&tls->authority, der, size)) {
++        return false;
++    }
++
++    /* The key and the certificate, each with its length in front */
++    fd = qemu_open_old(temporary, O_WRONLY | O_CREAT | O_TRUNC, 0600);
++    if (fd < 0) {
++        return false;
++    }
++    sizes[0] = cpu_to_be32(key_size);
++    sizes[1] = cpu_to_be32(size);
++    ok = qemu_write_full(fd, sizes, sizeof(sizes)) == sizeof(sizes) &&
++         qemu_write_full(fd, key + PAGE_SIZE - key_size, key_size) == key_size &&
++         qemu_write_full(fd, der, size) == size;
++    ok = !close(fd) && ok;
++    return ok && !rename(temporary, path);
++}
++
++static bool load_authority(IPodTouchTLS *tls, const char *path)
++{
++    g_autofree char *contents = NULL;
++    uint32_t key_size, size;
++    size_t length;
++
++    if (!g_file_get_contents(path, &contents, &length, NULL) || length < 8) {
++        return false;
++    }
++    key_size = ldl_be_p(contents);
++    size = ldl_be_p(contents + 4);
++    return key_size <= length - 8 && size == length - 8 - key_size &&
++           !mbedtls_pk_parse_key(&tls->key, (uint8_t *)contents + 8, key_size, NULL, 0) &&
++           !mbedtls_x509_crt_parse_der(&tls->authority, (uint8_t *)contents + 8 + key_size,
++                                       size);
++}
++
++/*
++ * The file with the trusted certificates, an SQLite database. As it only has one row, it is
++ * easier to write it directly: a page each for the schema, the table, and its two indexes.
++ */
++
++static void append_varint(GByteArray *out, uint32_t value)
++{
++    uint8_t bytes[5];
++    int i = sizeof(bytes);
++
++    bytes[--i] = value & 0x7f;
++    while (value >>= 7) {
++        bytes[--i] = (value & 0x7f) | 0x80;
++    }
++    g_byte_array_append(out, bytes + i, sizeof(bytes) - i);
++}
++
++typedef struct Value {
++    char type;               /* t: text, b: blob, i: number from 1 to 127 */
++    const void *data;
++    uint32_t size;
++} Value;
++
++static GByteArray *make_record(const Value *values, int count)
++{
++    g_autoptr(GByteArray) types = g_byte_array_new(), body = g_byte_array_new();
++    GByteArray *record = g_byte_array_new();
++    int i;
++
++    for (i = 0; i < count; i++) {
++        if (values[i].type == 'i') {
++            uint8_t number = values[i].size;
++
++            append_varint(types, 1);
++            g_byte_array_append(body, &number, 1);
++        } else {
++            append_varint(types, values[i].size * 2 + (values[i].type == 't' ? 13 : 12));
++            g_byte_array_append(body, values[i].data, values[i].size);
++        }
++    }
++    append_varint(record, types->len + 1);
++    g_byte_array_append(record, types->data, types->len);
++    g_byte_array_append(record, body->data, body->len);
++    return record;
++}
++
++/* Adds a record to a leaf. Those of tables have a row number. */
++static void add_cell(uint8_t *page, int start, bool table, unsigned row, GByteArray *record)
++{
++    uint8_t *header = page + start;
++    unsigned count = lduw_be_p(header + 3), end = count ? lduw_be_p(header + 5) : PAGE_SIZE;
++    g_autoptr(GByteArray) cell = g_byte_array_new();
++
++    append_varint(cell, record->len);
++    if (table) {
++        append_varint(cell, row);
++    }
++    g_byte_array_append(cell, record->data, record->len);
++    g_byte_array_unref(record);
++    end -= cell->len;
++    memcpy(page + end, cell->data, cell->len);
++    header[0] = table ? 13 : 10;
++    stw_be_p(header + 3, count + 1);
++    stw_be_p(header + 5, end);
++    stw_be_p(header + 8 + count * 2, end);
++}
++
++static GByteArray *make_trust_store(const mbedtls_x509_crt *certificate)
++{
++    static const char table[] = "CREATE TABLE tsettings(sha1 BLOB NOT NULL DEFAULT '',"
++        "subj BLOB NOT NULL DEFAULT '',tset BLOB,data BLOB,PRIMARY KEY(sha1))";
++    static const char index[] = "CREATE INDEX isubj ON tsettings(subj)";
++    static const char settings[] =
++        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
++        "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
++        "<plist version=\"1.0\">\n<array/>\n</plist>\n";
++    static const char header[] = "SQLite format 3";
++    GByteArray *store = g_byte_array_new();
++    uint8_t hash[20], *page;
++    /* Without the header of the sequence. The name is short and needs no other changes. */
++    const uint8_t *subject = certificate->subject_raw.p + 2;
++    uint32_t subject_size = certificate->subject_raw.len - 2;
++    const Value row[] = {
++        { 'b', hash, sizeof(hash) }, { 'b', subject, subject_size },
++        { 'b', settings, strlen(settings) }, { 'b', certificate->raw.p, certificate->raw.len },
++    };
++    const Value by_hash[] = { { 'b', hash, sizeof(hash) }, { 'i', NULL, 1 } };
++    const Value by_subject[] = { { 'b', subject, subject_size }, { 'i', NULL, 1 } };
++    const Value schema[3][5] = {
++        { { 't', "table", 5 }, { 't', "tsettings", 9 }, { 't', "tsettings", 9 },
++          { 'i', NULL, 2 }, { 't', table, strlen(table) } },
++        { { 't', "index", 5 }, { 't', "sqlite_autoindex_tsettings_1", 28 },
++          { 't', "tsettings", 9 }, { 'i', NULL, 3 }, { 't', "", 0 } },
++        { { 't', "index", 5 }, { 't', "isubj", 5 }, { 't', "tsettings", 9 },
++          { 'i', NULL, 4 }, { 't', index, strlen(index) } },
++    };
++    int i;
++
++    mbedtls_sha1_ret(certificate->raw.p, certificate->raw.len, hash);
++    g_byte_array_set_size(store, 4 * PAGE_SIZE);
++    memset(store->data, 0, store->len);
++
++    page = store->data;
++    memcpy(page, header, sizeof(header));
++    stw_be_p(page + 16, PAGE_SIZE);
++    page[18] = page[19] = 1;     /* format version */
++    page[21] = 64;               /* these three are fixed */
++    page[22] = page[23] = 32;
++    stl_be_p(page + 24, 1);      /* number of changes */
++    stl_be_p(page + 28, 4);      /* number of pages */
++    stl_be_p(page + 40, 1);      /* version of the schema, and of its format */
++    stl_be_p(page + 44, 1);
++    stl_be_p(page + 56, 1);      /* UTF-8 */
++    stl_be_p(page + 92, 1);      /* the number of changes that the next one is for */
++    stl_be_p(page + 96, 3005000);
++    for (i = 0; i < 3; i++) {
++        GByteArray *record = make_record(schema[i], 5);
++
++        if (i == 1) {
++            /* The last value is NULL instead of an empty string */
++            record->data[record->data[0] - 1] = 0;
++        }
++        add_cell(page, 100, true, i + 1, record);
++    }
++    add_cell(page + PAGE_SIZE, 0, true, 1, make_record(row, 4));
++    add_cell(page + 2 * PAGE_SIZE, 0, false, 0, make_record(by_hash, 2));
++    add_cell(page + 3 * PAGE_SIZE, 0, false, 0, make_record(by_subject, 2));
++    return store;
++}
++
++GByteArray *ipod_touch_tls_trust_archive(IPodTouchTLS *tls, char **name)
++{
++    g_autoptr(GByteArray) store = make_trust_store(&tls->authority);
++    GByteArray *archive = g_byte_array_new();
++    uint8_t hash[20], padding[512] = { 0 };
++    char header[512] = { 0 };
++    unsigned sum = 0;
++    int i;
++
++    pstrcpy(header, 100, TRUST_STORE_PATH);
++    snprintf(header + 100, 8, "%07o", 0644);
++    snprintf(header + 108, 8, "%07o", 0);
++    snprintf(header + 116, 8, "%07o", 0);
++    snprintf(header + 124, 12, "%011o", store->len);
++    snprintf(header + 136, 12, "%011o", 0);
++    memset(header + 148, ' ', 8);
++    header[156] = '0';
++    memcpy(header + 257, "ustar\00000", 8);
++    for (i = 0; i < sizeof(header); i++) {
++        sum += (uint8_t)header[i];
++    }
++    snprintf(header + 148, 8, "%06o", sum);
++    g_byte_array_append(archive, (uint8_t *)header, sizeof(header));
++    g_byte_array_append(archive, store->data, store->len);
++    g_byte_array_append(archive, padding, sizeof(padding));
++    g_byte_array_append(archive, padding, sizeof(padding));
++
++    mbedtls_sha1_ret(tls->authority.raw.p, tls->authority.raw.len, hash);
++    *name = g_strdup_printf("authority-%08x%08x", ldl_be_p(hash), ldl_be_p(hash + 4));
++    return archive;
++}
++
++/* Connections, each of which has its own thread */
++
++static int send_bytes(void *opaque, const unsigned char *data, size_t size)
++{
++    ssize_t n = send(*(int *)opaque, data, size, 0);
++
++    return n >= 0 ? n : errno == EINTR ? MBEDTLS_ERR_SSL_WANT_WRITE : -1;
++}
++
++static int receive_bytes(void *opaque, unsigned char *data, size_t size, uint32_t timeout)
++{
++    struct pollfd fd = { .fd = *(int *)opaque, .events = POLLIN };
++    ssize_t n = poll(&fd, 1, timeout ? timeout : -1);
++
++    if (n == 0) {
++        return MBEDTLS_ERR_SSL_TIMEOUT;
++    }
++    if (n > 0) {
++        n = recv(fd.fd, data, size, 0);
++    }
++    return n >= 0 ? n : errno == EINTR ? MBEDTLS_ERR_SSL_WANT_READ : -1;
++}
++
++static bool handshake(mbedtls_ssl_context *ssl)
++{
++    int ret;
++
++    do {
++        ret = mbedtls_ssl_handshake(ssl);
++    } while (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE);
++    return ret == 0;
++}
++
++static int connect_to_server(uint32_t address, uint16_t port)
++{
++    struct sockaddr_in to = {
++        .sin_family = AF_INET,
++        .sin_port = htons(port),
++        .sin_addr.s_addr = htonl(address == HOST_ADDRESS ? INADDR_LOOPBACK : address),
++    };
++    int fd = qemu_socket(AF_INET, SOCK_STREAM, 0), error = 0;
++    struct pollfd wait = { .fd = fd, .events = POLLOUT };
++    socklen_t length = sizeof(error);
++
++    if (fd < 0) {
++        return -1;
++    }
++    qemu_socket_set_nonblock(fd);
++    if ((connect(fd, (struct sockaddr *)&to, sizeof(to)) < 0 && errno != EINPROGRESS) ||
++        poll(&wait, 1, CONNECT_TIMEOUT) != 1 ||
++        getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) < 0 || error) {
++        close(fd);
++        return -1;
++    }
++    qemu_socket_set_block(fd);
++    return fd;
++}
++
++/* Passes on what has arrived. False if this is the end. */
++static bool forward(mbedtls_ssl_context *from, mbedtls_ssl_context *to)
++{
++    uint8_t buffer[4096];
++
++    do {
++        int size = mbedtls_ssl_read(from, buffer, sizeof(buffer)), done, n;
++
++        if (size == MBEDTLS_ERR_SSL_WANT_READ || size == MBEDTLS_ERR_SSL_WANT_WRITE) {
++            return true;
++        }
++        if (size <= 0) {
++            return false;
++        }
++        for (done = 0; done < size; done += MAX(n, 0)) {
++            n = mbedtls_ssl_write(to, buffer + done, size - done);
++            if (n < 0 && n != MBEDTLS_ERR_SSL_WANT_READ && n != MBEDTLS_ERR_SSL_WANT_WRITE) {
++                return false;
++            }
++        }
++    } while (mbedtls_ssl_check_pending(from));
++    return true;
++}
++
++static void *run_connection(void *opaque)
++{
++    Connection *c = opaque;
++    IPodTouchTLS *tls = c->tls;
++    mbedtls_ssl_context server, guest;
++    mbedtls_ssl_config config;
++    mbedtls_x509_crt certificate;
++    uint8_t der[2048];
++    int size;
++
++    mbedtls_ssl_init(&server);
++    mbedtls_ssl_init(&guest);
++    mbedtls_ssl_config_init(&config);
++    mbedtls_x509_crt_init(&certificate);
++
++    c->server = connect_to_server(c->address, c->port);
++    if (c->server < 0 || mbedtls_ssl_setup(&server, &tls->client) ||
++        mbedtls_ssl_set_hostname(&server, c->name)) {
++        goto out;
++    }
++    mbedtls_ssl_set_bio(&server, &c->server, send_bytes, NULL, receive_bytes);
++    if (!handshake(&server)) {
++        goto out;
++    }
++
++    size = write_certificate(tls, c->name, !mbedtls_ssl_get_verify_result(&server), false,
++                             der, sizeof(der));
++    if (size <= 0 || mbedtls_x509_crt_parse_der(&certificate, der, size) ||
++        mbedtls_ssl_config_defaults(&config, MBEDTLS_SSL_IS_SERVER,
++                                    MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT) ||
++        mbedtls_ssl_conf_own_cert(&config, &certificate, &tls->key)) {
++        goto out;
++    }
++    mbedtls_ssl_conf_rng(&config, mbedtls_ctr_drbg_random, &tls->random);
++    mbedtls_ssl_conf_min_version(&config, MBEDTLS_SSL_MAJOR_VERSION_3,
++                                 MBEDTLS_SSL_MINOR_VERSION_1);
++    mbedtls_ssl_conf_read_timeout(&config, HANDSHAKE_TIMEOUT);
++    if (mbedtls_ssl_setup(&guest, &config)) {
++        goto out;
++    }
++    mbedtls_ssl_set_bio(&guest, &c->guest, send_bytes, NULL, receive_bytes);
++    if (!handshake(&guest)) {
++        goto out;
++    }
++
++    for (;;) {
++        struct pollfd fds[] = {
++            { .fd = c->guest, .events = POLLIN }, { .fd = c->server, .events = POLLIN },
++        };
++        bool guest_ready = mbedtls_ssl_check_pending(&guest);
++        bool server_ready = mbedtls_ssl_check_pending(&server);
++
++        if (!guest_ready && !server_ready) {
++            int n = poll(fds, 2, IDLE_TIMEOUT);
++
++            if (n < 0 && errno == EINTR) {
++                continue;
++            }
++            if (n <= 0) {
++                break;
++            }
++            guest_ready = fds[0].revents;
++            server_ready = fds[1].revents;
++        }
++        if ((guest_ready && !forward(&guest, &server)) ||
++            (server_ready && !forward(&server, &guest))) {
++            break;
++        }
++    }
++    mbedtls_ssl_close_notify(&guest);
++    mbedtls_ssl_close_notify(&server);
++out:
++    mbedtls_ssl_free(&guest);
++    mbedtls_ssl_free(&server);
++    mbedtls_ssl_config_free(&config);
++    mbedtls_x509_crt_free(&certificate);
++    if (c->server >= 0) {
++        close(c->server);
++    }
++    close(c->guest);
++    g_free(c->name);
++    g_free(c);
++    return NULL;
++}
++
++static void close_listener(void *opaque)
++{
++    Listener *listener = opaque;
++
++    qemu_set_fd_handler(listener->fd, NULL, NULL, NULL);
++    close(listener->fd);
++    g_free(listener);
++}
++
++static void accept_connection(void *opaque)
++{
++    Listener *listener = opaque;
++    int fd = qemu_accept(listener->fd, NULL, NULL);
++    Connection *c;
++    QemuThread thread;
++
++    if (fd < 0) {
++        /* iOS takes sockets away from apps in the background. Get a new one next time. */
++        if (errno != EAGAIN && errno != EINTR && errno != ECONNABORTED) {
++            g_ptr_array_remove(listener->tls->listeners, listener);
++        }
++        return;
++    }
++    qemu_socket_set_block(fd);
++    c = g_new0(Connection, 1);
++    c->tls = listener->tls;
++    c->name = g_strdup(listener->name->name);
++    c->address = listener->name->address;
++    c->port = listener->server_port;
++    c->guest = fd;
++    qemu_thread_create(&thread, "tls", run_connection, c, QEMU_THREAD_DETACHED);
++}
++
++/* Returns the port on this host which accepts connections to that one, or 0 */
++static uint16_t listen_for(IPodTouchTLS *tls, Name *name, uint16_t server_port)
++{
++    struct sockaddr_in address = {
++        .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK),
++    };
++    socklen_t length = sizeof(address);
++    Listener *listener;
++    unsigned i;
++    int fd;
++
++    for (i = 0; i < ARRAY_SIZE(secure_ports) && secure_ports[i] != server_port; i++) {
++    }
++    if (i == ARRAY_SIZE(secure_ports)) {
++        return 0;
++    }
++    for (i = 0; i < tls->listeners->len; i++) {
++        listener = g_ptr_array_index(tls->listeners, i);
++        if (listener->name == name && listener->server_port == server_port) {
++            g_ptr_array_steal_index(tls->listeners, i);
++            g_ptr_array_add(tls->listeners, listener);
++            return listener->port;
++        }
++    }
++
++    fd = qemu_socket(AF_INET, SOCK_STREAM, 0);
++    if (fd < 0) {
++        return 0;
++    }
++    if (bind(fd, (struct sockaddr *)&address, sizeof(address)) < 0 || listen(fd, 16) < 0 ||
++        getsockname(fd, (struct sockaddr *)&address, &length) < 0) {
++        close(fd);
++        return 0;
++    }
++    if (tls->listeners->len == MAX_LISTENERS) {
++        g_ptr_array_remove_index(tls->listeners, 0);
++    }
++    qemu_socket_set_nonblock(fd);
++    listener = g_new0(Listener, 1);
++    listener->tls = tls;
++    listener->name = name;
++    listener->server_port = server_port;
++    listener->port = ntohs(address.sin_port);
++    listener->fd = fd;
++    g_ptr_array_add(tls->listeners, listener);
++    qemu_set_fd_handler(fd, accept_connection, NULL, listener);
++    return listener->port;
++}
++
++/* The frames of the guest */
++
++static void update_checksum(uint8_t *checksum, const uint8_t *old, const uint8_t *new, int size)
++{
++    uint32_t sum = (uint16_t)~lduw_be_p(checksum);
++    int i;
++
++    for (i = 0; i < size; i += 2) {
++        sum += (uint16_t)~lduw_be_p(old + i) + lduw_be_p(new + i);
++    }
++    while (sum >> 16) {
++        sum = (sum & 0xffff) + (sum >> 16);
++    }
++    stw_be_p(checksum, ~sum);
++}
++
++/* Replaces an address and port. Both checksums include the address. */
++static void replace_endpoint(uint8_t *ip, uint8_t *transport, bool source, uint32_t address,
++                             uint16_t port)
++{
++    uint8_t *checksum = transport + (ip[9] == PROTOCOL_TCP ? 16 : 6);
++    uint8_t *old_address = ip + (source ? 12 : 16), *old_port = transport + (source ? 0 : 2);
++    uint8_t new_address[4], new_port[2];
++
++    stl_be_p(new_address, address);
++    stw_be_p(new_port, port);
++    update_checksum(ip + 10, old_address, new_address, 4);
++    /* It is optional for UDP */
++    if (ip[9] == PROTOCOL_TCP || lduw_be_p(checksum)) {
++        update_checksum(checksum, old_address, new_address, 4);
++        update_checksum(checksum, old_port, new_port, 2);
++    }
++    memcpy(old_address, new_address, 4);
++    memcpy(old_port, new_port, 2);
++}
++
++/* Returns the TCP or UDP header if there is a whole one */
++static uint8_t *find_transport(uint8_t *frame, size_t size, uint8_t **ip, size_t *length)
++{
++    size_t header, total;
++
++    *ip = frame + 14;
++    if (size < 14 + 20 || lduw_be_p(frame + 12) != 0x0800 || (*ip)[0] >> 4 != 4) {
++        return NULL;
++    }
++    header = ((*ip)[0] & 0xf) * 4;
++    total = lduw_be_p(*ip + 2);
++    if (header < 20 || total > size - 14 || (lduw_be_p(*ip + 6) & 0x3fff) ||
++        !(((*ip)[9] == PROTOCOL_TCP && total >= header + 20) ||
++          ((*ip)[9] == PROTOCOL_UDP && total >= header + 8))) {
++        return NULL;
++    }
++    *length = total - header;
++    return *ip + header;
++}
++
++void ipod_touch_tls_outgoing(IPodTouchTLS *tls, uint8_t *frame, size_t size)
++{
++    uint8_t *ip, *transport;
++    uint32_t to, index;
++    size_t length;
++    Flow *flow;
++
++    transport = find_transport(frame, size, &ip, &length);
++    if (!transport) {
++        return;
++    }
++    to = ldl_be_p(ip + 16);
++    index = to - FIRST_NAME_ADDRESS;
++    flow = &tls->flows[ip[9] == PROTOCOL_UDP][lduw_be_p(transport)];
++    if (index >= tls->names->len) {
++        flow->name_address = 0;
++        return;
++    }
++    if (flow->name_address != to || flow->name_port != lduw_be_p(transport + 2) ||
++        (ip[9] == PROTOCOL_TCP && (transport[13] & (TCP_SYN | TCP_ACK)) == TCP_SYN)) {
++        Name *name = g_ptr_array_index(tls->names, index);
++        uint16_t port = 0;
++
++        flow->name_address = to;
++        flow->name_port = lduw_be_p(transport + 2);
++        flow->address = name->address;
++        flow->port = flow->name_port;
++        if (ip[9] == PROTOCOL_TCP) {
++            port = listen_for(tls, name, flow->port);
++        }
++        if (port) {
++            flow->address = HOST_ADDRESS;
++            flow->port = port;
++        }
++    }
++    replace_endpoint(ip, transport, false, flow->address, flow->port);
++}
++
++/* Reads a name in a DNS message. Returns where it ends, or 0. */
++static size_t read_name(const uint8_t *dns, size_t size, size_t offset, GString *name)
++{
++    size_t end = 0;
++    int jumps = 0;
++
++    while (offset < size) {
++        unsigned length = dns[offset++], i;
++
++        if (!length) {
++            return end ? end : offset;
++        }
++        if ((length & 0xc0) == 0xc0) {
++            if (offset >= size || ++jumps > 16) {
++                return 0;
++            }
++            if (!end) {
++                end = offset + 1;
++            }
++            offset = (length & 0x3f) << 8 | dns[offset];
++            continue;
++        }
++        if (length > 63 || offset + length > size) {
++            return 0;
++        }
++        if (name->len) {
++            g_string_append_c(name, '.');
++        }
++        for (i = 0; i < length; i++) {
++            char c = g_ascii_tolower(dns[offset + i]);
++
++            /* Others would have a meaning in the certificate */
++            if (!g_ascii_isalnum(c) && c != '-' && c != '_') {
++                return 0;
++            }
++            g_string_append_c(name, c);
++        }
++        offset += length;
++    }
++    return 0;
++}
++
++static uint32_t address_for_name(IPodTouchTLS *tls, const char *text, uint32_t address)
++{
++    unsigned index = GPOINTER_TO_UINT(g_hash_table_lookup(tls->by_name, text));
++    Name *name;
++
++    if (index) {
++        name = g_ptr_array_index(tls->names, index - 1);
++    } else {
++        if (tls->names->len == MAX_NAMES) {
++            return address;
++        }
++        name = g_new0(Name, 1);
++        name->name = g_strdup(text);
++        g_ptr_array_add(tls->names, name);
++        index = tls->names->len;
++        g_hash_table_insert(tls->by_name, name->name, GUINT_TO_POINTER(index));
++    }
++    name->address = address;
++    return FIRST_NAME_ADDRESS + index - 1;
++}
++
++/* Replaces the addresses in an answer to a question for one */
++static void replace_answers(IPodTouchTLS *tls, uint8_t *udp, size_t size)
++{
++    g_autoptr(GString) name = g_string_new(NULL), other = g_string_new(NULL);
++    uint8_t *dns = udp + 8;
++    size_t offset = 12;
++    uint32_t address = 0;
++    unsigned answers;
++
++    size -= 8;
++    if (size < 12 || !(dns[2] & 0x80) || lduw_be_p(dns + 4) != 1) {
++        return;
++    }
++    answers = lduw_be_p(dns + 6);
++    offset = read_name(dns, size, offset, name);
++    if (!offset || !name->len || name->len > 253) {
++        return;
++    }
++    offset += 4;
++    while (answers--) {
++        unsigned length;
++
++        g_string_truncate(other, 0);
++        offset = read_name(dns, size, offset, other);
++        if (!offset || offset + 10 > size) {
++            return;
++        }
++        length = lduw_be_p(dns + offset + 8);
++        if (offset + 10 + length > size) {
++            return;
++        }
++        if (lduw_be_p(dns + offset) == 1 && lduw_be_p(dns + offset + 2) == 1 && length == 4) {
++            if (!address) {
++                address = address_for_name(tls, name->str, ldl_be_p(dns + offset + 10));
++            }
++            stl_be_p(dns + offset + 10, address);
++            /* This means that there is no checksum */
++            stw_be_p(udp + 6, 0);
++        }
++        offset += 10 + length;
++    }
++}
++
++void ipod_touch_tls_incoming(IPodTouchTLS *tls, uint8_t *frame, size_t size)
++{
++    uint8_t *ip, *transport;
++    size_t length;
++    Flow *flow;
++
++    transport = find_transport(frame, size, &ip, &length);
++    if (!transport) {
++        return;
++    }
++    flow = &tls->flows[ip[9] == PROTOCOL_UDP][lduw_be_p(transport + 2)];
++    if (flow->name_address && ldl_be_p(ip + 12) == flow->address &&
++        lduw_be_p(transport) == flow->port) {
++        replace_endpoint(ip, transport, true, flow->name_address, flow->name_port);
++    } else if (ip[9] == PROTOCOL_UDP && lduw_be_p(transport) == DNS_PORT) {
++        replace_answers(tls, transport, length);
++    }
++}
++
++IPodTouchTLS *ipod_touch_tls_new(const char *roots, const char *authority, Error **errp)
++{
++    IPodTouchTLS *tls = g_new0(IPodTouchTLS, 1);
++
++    mbedtls_entropy_init(&tls->entropy);
++    mbedtls_ctr_drbg_init(&tls->random);
++    mbedtls_x509_crt_init(&tls->roots);
++    mbedtls_x509_crt_init(&tls->authority);
++    mbedtls_pk_init(&tls->key);
++    mbedtls_ssl_config_init(&tls->client);
++    tls->names = g_ptr_array_new();
++    tls->listeners = g_ptr_array_new_with_free_func(close_listener);
++    tls->by_name = g_hash_table_new(g_str_hash, g_str_equal);
++    tls->flows[0] = g_new0(Flow, 65536);
++    tls->flows[1] = g_new0(Flow, 65536);
++
++    if (mbedtls_ctr_drbg_seed(&tls->random, mbedtls_entropy_func, &tls->entropy, NULL, 0) ||
++        mbedtls_ssl_config_defaults(&tls->client, MBEDTLS_SSL_IS_CLIENT,
++                                    MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT)) {
++        error_setg(errp, "could not set up secure connections");
++        return NULL;
++    }
++    /* Positive results are the numbers of certificates that are of an unknown kind */
++    if (mbedtls_x509_crt_parse_file(&tls->roots, roots) < 0 || !tls->roots.version) {
++        error_setg(errp, "could not read the root certificates in %s", roots);
++        return NULL;
++    }
++    mbedtls_ssl_conf_rng(&tls->client, mbedtls_ctr_drbg_random, &tls->random);
++    mbedtls_ssl_conf_ca_chain(&tls->client, &tls->roots, NULL);
++    /* The connection continues, but see run_connection */
++    mbedtls_ssl_conf_authmode(&tls->client, MBEDTLS_SSL_VERIFY_OPTIONAL);
++    mbedtls_ssl_conf_min_version(&tls->client, MBEDTLS_SSL_MAJOR_VERSION_3,
++                                 MBEDTLS_SSL_MINOR_VERSION_3);
++    mbedtls_ssl_conf_read_timeout(&tls->client, HANDSHAKE_TIMEOUT);
++
++    if (!load_authority(tls, authority)) {
++        mbedtls_pk_free(&tls->key);
++        mbedtls_x509_crt_free(&tls->authority);
++        mbedtls_pk_init(&tls->key);
++        mbedtls_x509_crt_init(&tls->authority);
++        if (!create_authority(tls, authority)) {
++            error_setg(errp, "could not create the certificate authority in %s", authority);
++            return NULL;
++        }
++    }
++    return tls;
++}
+diff --git a/hw/arm/meson.build b/hw/arm/meson.build
+index fae5c8b..e60f5ae 100644
+--- a/hw/arm/meson.build
++++ b/hw/arm/meson.build
+@@ -65,7 +65,8 @@ arm_ss.add(when: 'CONFIG_ARM_SMMUV3', if_true: files('smmuv3.c'))
+ arm_ss.add(when: 'CONFIG_FSL_IMX6UL', if_true: files('fsl-imx6ul.c', 'mcimx6ul-evk.c'))
+ arm_ss.add(when: 'CONFIG_NRF51_SOC', if_true: files('nrf51_soc.c'))
+ arm_ss.add(when: 'CONFIG_XEN', if_true: files('xen_arm.c'))
+-arm_ss.add(when: 'CONFIG_IPOD_TOUCH_2G', if_true: files('ipod_touch_2g.c', 'ipod_touch_clock.c', 'ipod_touch_chipid.c', 'ipod_touch_gpio.c', 'ipod_touch_sysic.c', 'ipod_touch_timer.c', 'ipod_touch_usb_otg.c', 'ipod_touch_usb_phys.c', 'ipod_touch_spi.c', 'ipod_touch_nor_spi.c', 'ipod_touch_sha1.c', 'ipod_touch_aes.c', 'ipod_touch_pke.c', 'ipod_touch_pcf50633_pmu.c', 'ipod_touch_unknown1.c', 'ipod_touch_lcd.c', 'ipod_touch_mipi_dsi.c', 'ipod_touch_fmss.c', 'ipod_touch_nand.c', 'ipod_touch_mbx.c', 'ipod_touch_cd3272_mikey.c', 'ipod_touch_lis302dl.c', 'ipod_touch_multitouch.c', 'ipod_touch_scaler_csc.c', 'ipod_touch_sdio.c', 'ipod_touch_bcm4325.c', 'ipod_touch_tvout.c', 'ipod_touch_isl29003dl.c'))
++arm_ss.add(when: 'CONFIG_IPOD_TOUCH_2G', if_true: [files('ipod_touch_2g.c', 'ipod_touch_clock.c', 'ipod_touch_chipid.c', 'ipod_touch_gpio.c', 'ipod_touch_sysic.c', 'ipod_touch_timer.c', 'ipod_touch_usb_otg.c', 'ipod_touch_usb_phys.c', 'ipod_touch_spi.c', 'ipod_touch_nor_spi.c', 'ipod_touch_sha1.c', 'ipod_touch_aes.c', 'ipod_touch_pke.c', 'ipod_touch_pcf50633_pmu.c', 'ipod_touch_unknown1.c', 'ipod_touch_lcd.c', 'ipod_touch_mipi_dsi.c', 'ipod_touch_fmss.c', 'ipod_touch_nand.c', 'ipod_touch_hfs.c', 'ipod_touch_tls.c', 'ipod_touch_mbx.c', 'ipod_touch_cd3272_mikey.c', 'ipod_touch_lis302dl.c', 'ipod_touch_multitouch.c', 'ipod_touch_scaler_csc.c', 'ipod_touch_sdio.c', 'ipod_touch_bcm4325.c', 'ipod_touch_tvout.c', 'ipod_touch_isl29003dl.c'),
++  cc.find_library('mbedtls'), cc.find_library('mbedx509'), cc.find_library('mbedcrypto')])
+ 
+ system_ss.add(when: 'CONFIG_ARM_SMMUV3', if_true: files('smmu-common.c'))
+ system_ss.add(when: 'CONFIG_EXYNOS4', if_true: files('exynos4_boards.c'))
+diff --git a/include/hw/arm/ipod_touch_2g.h b/include/hw/arm/ipod_touch_2g.h
+index 101426d..040dc74 100644
+--- a/include/hw/arm/ipod_touch_2g.h
++++ b/include/hw/arm/ipod_touch_2g.h
+@@ -177,6 +177,9 @@ typedef struct {
+ 	char nor_path[1024];
+ 	char nand_path[1024];
+ 	char nand_changes_path[1024];
++	char nand_install[4096];
++	char tls_roots[1024];
++	char tls_authority[1024];
+ 	IT2G_CPREG_VAR_DEF(REG0);
+ 	IT2G_CPREG_VAR_DEF(REG1);
+ } IPodTouchMachineState;
+diff --git a/include/hw/arm/ipod_touch_bcm4325.h b/include/hw/arm/ipod_touch_bcm4325.h
+index 9c2a388..8ec3978 100644
+--- a/include/hw/arm/ipod_touch_bcm4325.h
++++ b/include/hw/arm/ipod_touch_bcm4325.h
+@@ -10,6 +10,7 @@
+ 
+ #include "qemu/timer.h"
+ #include "net/net.h"
++#include "hw/arm/ipod_touch_tls.h"
+ 
+ #define BCM4325_CIS_SIZE     0x200
+ #define BCM4325_RAM_SIZE     0x60000
+@@ -23,6 +24,7 @@ typedef struct BCM4325State {
+     /* called when bcm4325_irq_pending() may have changed */
+     void (*irq_changed)(void *opaque);
+     void *opaque;
++    IPodTouchTLS *tls;
+     QEMUTimer *scan_timer;
+     QEMUTimer *join_timer;
+ 
+@@ -56,6 +58,8 @@ typedef struct BCM4325State {
+ 
+ void bcm4325_init(BCM4325State *s, NICConf *conf, NICState *nic,
+                   void (*irq_changed)(void *opaque), void *opaque);
++/* Changes what the guest sends and receives */
++void bcm4325_set_tls(BCM4325State *s, IPodTouchTLS *tls);
+ void bcm4325_reset(BCM4325State *s);
+ bool bcm4325_irq_pending(BCM4325State *s);
+ 
+diff --git a/include/hw/arm/ipod_touch_fmss.h b/include/hw/arm/ipod_touch_fmss.h
+index 8c8a050..2e89340 100644
+--- a/include/hw/arm/ipod_touch_fmss.h
++++ b/include/hw/arm/ipod_touch_fmss.h
+@@ -4,6 +4,7 @@
+ #include "qemu/osdep.h"
+ #include "hw/sysbus.h"
+ #include "hw/arm/ipod_touch_nand.h"
++#include "hw/arm/ipod_touch_tls.h"
+ 
+ #define TYPE_IPOD_TOUCH_FMSS                "ipodtouch.fmss"
+ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchFMSSState, IPOD_TOUCH_FMSS)
+@@ -44,6 +45,8 @@ typedef struct IPodTouchFMSSState
+ 
+     const char *nand_path;
+     const char *nand_changes_path;
++    const char *nand_install;
++    IPodTouchTLS *tls;
+     IPodTouchNAND nand;
+ 
+     uint32_t sequence;
+diff --git a/include/hw/arm/ipod_touch_hfs.h b/include/hw/arm/ipod_touch_hfs.h
+new file mode 100644
+index 0000000..77d47a6
+--- /dev/null
++++ b/include/hw/arm/ipod_touch_hfs.h
+@@ -0,0 +1,10 @@
++#ifndef IPOD_TOUCH_HFS_H
++#define IPOD_TOUCH_HFS_H
++
++#include "hw/arm/ipod_touch_nand.h"
++
++/* Unpacks a tar archive on the file system of the guest, which must not be running */
++bool ipod_touch_hfs_install(IPodTouchNAND *nand, const uint8_t *tar, size_t size,
++                            Error **errp);
++
++#endif
+diff --git a/include/hw/arm/ipod_touch_nand.h b/include/hw/arm/ipod_touch_nand.h
+index d6cf31b..61223f6 100644
+--- a/include/hw/arm/ipod_touch_nand.h
++++ b/include/hw/arm/ipod_touch_nand.h
+@@ -28,6 +28,16 @@ bool ipod_touch_nand_open(IPodTouchNAND *nand, const char *path, const char *cha
+                           Error **errp);
+ /* The guest starts again, from what it saved */
+ void ipod_touch_nand_reset(IPodTouchNAND *nand);
++/*
++ * Unpacks a tar archive on the file system of the guest, unless one with that name
++ * already was. The second function does so for files, whose paths colons separate.
++ */
++bool ipod_touch_nand_install(IPodTouchNAND *nand, const char *name, const uint8_t *tar,
++                             size_t size, Error **errp);
++bool ipod_touch_nand_install_files(IPodTouchNAND *nand, const char *paths, Error **errp);
++/* Access pages by their logical number while the guest is not running */
++bool ipod_touch_nand_read_logical(IPodTouchNAND *nand, uint32_t lpage, uint8_t *data);
++bool ipod_touch_nand_write_logical(IPodTouchNAND *nand, uint32_t lpage, const uint8_t *data);
+ /* Returns false if the page is clean */
+ bool ipod_touch_nand_read(IPodTouchNAND *nand, unsigned cs, uint32_t page,
+                           uint8_t *data, uint8_t *meta);
+diff --git a/include/hw/arm/ipod_touch_tls.h b/include/hw/arm/ipod_touch_tls.h
+new file mode 100644
+index 0000000..e4a11ca
+--- /dev/null
++++ b/include/hw/arm/ipod_touch_tls.h
+@@ -0,0 +1,20 @@
++#ifndef IPOD_TOUCH_TLS_H
++#define IPOD_TOUCH_TLS_H
++
++#include "qemu/osdep.h"
++
++typedef struct IPodTouchTLS IPodTouchTLS;
++
++/*
++ * roots: file with the root certificates to trust
++ * authority: file for the key and certificate of the authority that the guest trusts,
++ *            which is created if it does not exist
++ */
++IPodTouchTLS *ipod_touch_tls_new(const char *roots, const char *authority, Error **errp);
++/* The file which makes the guest trust the authority, in a tar archive, and its name */
++GByteArray *ipod_touch_tls_trust_archive(IPodTouchTLS *tls, char **name);
++/* Change Ethernet frames of the guest, in place */
++void ipod_touch_tls_outgoing(IPodTouchTLS *tls, uint8_t *frame, size_t size);
++void ipod_touch_tls_incoming(IPodTouchTLS *tls, uint8_t *frame, size_t size);
++
++#endif

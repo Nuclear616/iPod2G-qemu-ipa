@@ -6,7 +6,7 @@ wait 4
 tap 0.5 0.68
 wait 2
 tap 0.88 0.55
-wait 4
+wait 7
 tap 0.5 0.2
 wait 6
 shot networks

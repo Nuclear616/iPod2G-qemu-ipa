@@ -9,6 +9,9 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+      # Made by .github/workflows/build-ipa.yml
+      - path: build/guest
+        buildPhase: resources
     # Written by .github/scripts/build-ios-qemu-runtime.sh, which has to run
     # before xcodegen. It holds the link flags for the QEMU engine.
     configFiles:

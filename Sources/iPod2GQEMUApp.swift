@@ -109,10 +109,26 @@ final class QEMUFileStore: ObservableObject {
             return
         }
 
-        let log = storageDirectory.appendingPathComponent(Self.logName)
+        guard let services = Bundle.main.url(forResource: "services-1", withExtension: "tar"),
+              let roots = Bundle.main.url(forResource: "cacert", withExtension: "pem"),
+              let support = try? FileManager.default.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) else {
+            status = "This build of the app is incomplete. Install it again."
+            return
+        }
+
+        let paths = [
+            bootrom, nand, nor, nand.appendingPathComponent(Self.changesName),
+            storageDirectory.appendingPathComponent(Self.logName), services, roots,
+            // Not with the images, as it holds a private key.
+            support.appendingPathComponent("authority.key")
+        ].map { UnsafePointer(strdup($0.path)) }
+        defer { paths.forEach { free(UnsafeMutablePointer(mutating: $0)) } }
         var message = [CChar](repeating: 0, count: 512)
-        guard qemu_ios_start(bootrom.path, nand.path, nor.path,
-                             nand.appendingPathComponent(Self.changesName).path, log.path, &message, message.count) == 0 else {
+        guard qemu_ios_start(
+            qemu_ios_paths(bootrom: paths[0], nand: paths[1], nor: paths[2], changes: paths[3], log: paths[4],
+                           install: paths[5], roots: paths[6], authority: paths[7]),
+            &message, message.count) == 0 else {
             status = String(cString: message)
             return
         }
