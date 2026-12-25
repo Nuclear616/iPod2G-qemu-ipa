@@ -67,9 +67,9 @@ final class QEMUFileStore: ObservableObject {
     var jitDescription: String {
         switch jitStatus {
         case QEMU_IOS_JIT_READY: return "JIT is enabled for this app"
-        case QEMU_IOS_JIT_HELPER_DETACHED: return "Reopen the app through StikJIT with the universal script"
+        case QEMU_IOS_JIT_HELPER_DETACHED: return "The debugger has detached; enable JIT again"
         case QEMU_IOS_JIT_REFUSED: return "iOS refused executable memory; enable JIT again"
-        default: return "Enable JIT in SideStore, then return here"
+        default: return "Tap Enable, or use SideStore, then return here"
         }
     }
 
@@ -78,6 +78,25 @@ final class QEMUFileStore: ObservableObject {
         guard !isRunning, !needsRelaunch else { return }
         jitStatus = qemu_ios_jit_check()
         if !jitAvailable { status = jitDescription }
+    }
+
+    /// Asks StikDebug to attach to this running app. An app cannot do that to
+    /// itself, since a process stands still while a debugger attaches to it.
+    func enableJIT() {
+        var link = URLComponents()
+        link.scheme = "stikjit"
+        link.host = "enable-jit"
+        link.queryItems = [
+            URLQueryItem(name: "pid", value: String(ProcessInfo.processInfo.processIdentifier)),
+            URLQueryItem(name: "bundle-id", value: Bundle.main.bundleIdentifier),
+            URLQueryItem(name: "script-name", value: "universal.js")
+        ]
+        guard let url = link.url else { return }
+        UIApplication.shared.open(url) { [weak self] opened in
+            if !opened {
+                self?.status = "StikDebug is not installed. Install it, or enable JIT in SideStore."
+            }
+        }
     }
 
     func startBoot() {
@@ -505,9 +524,17 @@ struct BootQEMUPage: View {
                                 .font(.system(size: 10)).foregroundStyle(.white.opacity(0.55))
                         }
                         Spacer()
-                        Text(fileStore.jitAvailable ? "READY" : "NEEDED")
-                            .font(.system(size: 9, weight: .heavy, design: .monospaced))
-                            .foregroundStyle(fileStore.jitAvailable ? .green : .orange)
+                        if fileStore.jitAvailable {
+                            Text("READY")
+                                .font(.system(size: 9, weight: .heavy, design: .monospaced))
+                                .foregroundStyle(.green)
+                        } else {
+                            Button("Enable") { fileStore.enableJIT() }
+                                .font(.system(size: 12, weight: .bold))
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .tint(.orange)
+                        }
                     }
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(0..<fileStore.bootAssetStatus.count, id: \.self) { index in
