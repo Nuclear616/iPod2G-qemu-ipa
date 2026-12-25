@@ -3,6 +3,7 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,220 +13,192 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-/*
- * Resolve the QEMU entry points at runtime. This keeps shell-only app builds
- * launchable while requiring the linked static runtime before Boot is enabled.
- */
-typedef void (*qemu_init_fn)(int argc, char **argv);
-typedef int (*qemu_main_loop_fn)(void);
-typedef void (*qemu_cleanup_fn)(int status);
-typedef void (*qemu_shutdown_fn)(int reason);
+/* QEMU's own entry points, linked in from build/qemu-runtime. */
+extern void qemu_init(int argc, char **argv);
+extern int qemu_main_loop(void);
+extern void qemu_cleanup(int status);
+extern void qemu_system_shutdown_request(int reason);
 
-static qemu_init_fn engine_init;
-static qemu_main_loop_fn engine_main_loop;
-static qemu_cleanup_fn engine_cleanup;
-static qemu_shutdown_fn engine_shutdown;
+enum { QEMU_SHUTDOWN_CAUSE_HOST_QMP_QUIT = 2 };
+/* Secondary threads get 512 KiB on iOS, but this one is QEMU's main thread. */
+enum { ENGINE_STACK_SIZE = 8 * 1024 * 1024 };
 
-enum { QEMU_SHUTDOWN_HOST_QMP_QUIT = 2 };
+static atomic_int engine_state = QEMU_IOS_STATE_IDLE;
+static char machine_argument[3 * 1024];
+static char log_argument[1024];
 
-static void resolve_qemu_symbols(void) {
-    engine_init = (qemu_init_fn)dlsym(RTLD_DEFAULT, "qemu_init");
-    engine_main_loop = (qemu_main_loop_fn)dlsym(RTLD_DEFAULT, "qemu_main_loop");
-    engine_cleanup = (qemu_cleanup_fn)dlsym(RTLD_DEFAULT, "qemu_cleanup");
-    engine_shutdown = (qemu_shutdown_fn)dlsym(RTLD_DEFAULT, "qemu_system_shutdown_request");
-}
+/* ---- JIT ---- */
 
-static pthread_t qemu_thread;
-static atomic_int qemu_state = 0;
-static char *qemu_argv[20];
-static char qemu_log_path[4096];
-static int qemu_argc;
-static char qemu_machine_argument[4096];
-
-static void set_error(char *buffer, unsigned long capacity, const char *message) {
-    if (buffer && capacity) {
-        snprintf(buffer, capacity, "%s", message);
-    }
-}
-
-bool qemu_ios_runtime_available(void) {
-    resolve_qemu_symbols();
-    return engine_init && engine_main_loop && engine_cleanup && engine_shutdown;
-}
-
-static int qemu_ios_csops(pid_t pid, unsigned int operation, void *buffer, size_t size) {
+static bool jit_enabled(void) {
+    enum { OPERATION_STATUS = 0, FLAG_DEBUGGED = 0x10000000 };
     typedef int (*csops_fn)(pid_t, unsigned int, void *, size_t);
-    csops_fn function = (csops_fn)dlsym(RTLD_DEFAULT, "csops");
-    return function ? function(pid, operation, buffer, size) : -1;
+    csops_fn csops = (csops_fn)dlsym(RTLD_DEFAULT, "csops");
+    uint32_t flags = 0;
+    return csops && csops(getpid(), OPERATION_STATUS, &flags, sizeof(flags)) == 0 &&
+           (flags & FLAG_DEBUGGED) != 0;
 }
 
-bool qemu_ios_stikjit_debugger_attached(void) {
-    uint32_t code_sign_flags = 0;
-    enum { QEMU_CS_OPS_STATUS = 0, QEMU_CS_DEBUGGED = 0x10000000 };
-    return qemu_ios_csops(getpid(), QEMU_CS_OPS_STATUS, &code_sign_flags,
-                          sizeof(code_sign_flags)) == 0 &&
-           (code_sign_flags & QEMU_CS_DEBUGGED) != 0;
+static bool debugger_attached(void) {
+    int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    struct kinfo_proc info = {0};
+    size_t size = sizeof(info);
+    return sysctl(name, 4, &info, &size, NULL, 0) == 0 && size > 0 &&
+           (info.kp_proc.p_flag & P_TRACED) != 0;
 }
 
-bool qemu_ios_stikjit_requires_universal(void) {
+/* Called by the engine as well, see 0001-tcg-prepare-jit-buffer-on-ios-26.patch. */
+bool qemu_ios_jit_needs_prepare(void) {
     char version[64] = {0};
-    size_t length = sizeof(version);
+    size_t length = sizeof(version) - 1;
     if (sysctlbyname("kern.osproductversion", version, &length, NULL, 0) != 0) {
         return true;
     }
-    char *end = NULL;
-    long major = strtol(version, &end, 10);
-    return end == version || major >= 26;
+    return strtol(version, NULL, 10) >= 26;
 }
 
-bool qemu_ios_jit_available(void) {
-    if (!qemu_ios_stikjit_debugger_attached()) {
-        return false;
+qemu_ios_jit_status qemu_ios_jit_check(void) {
+    if (!jit_enabled()) {
+        return QEMU_IOS_JIT_NOT_ENABLED;
     }
-    /* On iOS 26+, the universal protocol prepares QEMU's RX region at boot.
-       A MAP_JIT probe is unrelated and can fail despite a valid debugger. */
-    if (qemu_ios_stikjit_requires_universal()) {
-        return true;
+    if (qemu_ios_jit_needs_prepare()) {
+        return debugger_attached() ? QEMU_IOS_JIT_READY : QEMU_IOS_JIT_HELPER_DETACHED;
     }
-#if defined(MAP_JIT)
-    long page_size = sysconf(_SC_PAGESIZE);
-    if (page_size <= 0) {
-        return false;
-    }
-    void *page = mmap(NULL, (size_t)page_size, PROT_READ | PROT_WRITE,
-                      MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+    size_t size = (size_t)getpagesize();
+    void *page = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (page == MAP_FAILED) {
-        return false;
+        return QEMU_IOS_JIT_REFUSED;
     }
-    bool available = true;
-    if (!qemu_ios_stikjit_requires_universal()) {
-        available = mprotect(page, (size_t)page_size, PROT_READ | PROT_EXEC) == 0;
-    }
-    munmap(page, (size_t)page_size);
-    return available;
-#else
-    return false;
-#endif
+    bool executable = mprotect(page, size, PROT_READ | PROT_EXEC) == 0;
+    munmap(page, size);
+    return executable ? QEMU_IOS_JIT_READY : QEMU_IOS_JIT_REFUSED;
 }
 
+/*
+ * StikJIT's "universal" script handles these breakpoints. It prepares the given
+ * region for execution and returns its address, or detaches from the app.
+ */
 __attribute__((naked, noinline, optnone))
-void *JIT26PrepareRegion(void *address, size_t length) {
+static void *jit26_prepare_region(void *address, size_t length) {
     __asm__ volatile("mov x16, #1\n"
                      "brk #0xf00d\n"
                      "ret\n");
 }
 
 __attribute__((naked, noinline, optnone))
-void JIT26Detach(void) {
+static void jit26_detach(void) {
     __asm__ volatile("mov x16, #0\n"
                      "brk #0xf00d\n"
                      "ret\n");
 }
 
-static void *qemu_worker(void *unused) {
+void *qemu_ios_jit_prepare(void *address, size_t size) {
+    if (!debugger_attached()) {
+        return NULL; /* An unhandled breakpoint would kill the app. */
+    }
+    void *prepared = jit26_prepare_region(address, size);
+    jit26_detach();
+    return prepared;
+}
+
+/* ---- lifecycle ---- */
+
+qemu_ios_engine_state qemu_ios_state(void) {
+    return (qemu_ios_engine_state)atomic_load(&engine_state);
+}
+
+static void *engine_thread(void *unused) {
     (void)unused;
-    engine_init(qemu_argc, qemu_argv);
-    int result = engine_main_loop();
-    engine_cleanup(result);
-    atomic_store(&qemu_state, 0);
+    pthread_setname_np("QEMU main loop");
+    char *arguments[] = {
+        "qemu-system-arm",
+        "-M", machine_argument,
+        "-cpu", "max",
+        "-m", "128M",
+        "-accel", "tcg,split-wx=on,tb-size=64",
+        /* The app reads the console through QEMUBridge.h. */
+        "-display", "none",
+        "-serial", "null",
+        "-monitor", "none",
+        "-D", log_argument,
+        NULL
+    };
+    qemu_init((int)(sizeof(arguments) / sizeof(arguments[0])) - 1, arguments);
+    int status = 1;
+    if (qemu_ios_bridge_attach()) {
+        atomic_store(&engine_state, QEMU_IOS_STATE_RUNNING);
+        status = qemu_main_loop();
+        qemu_ios_bridge_detach();
+    }
+    qemu_cleanup(status);
+    atomic_store(&engine_state, QEMU_IOS_STATE_FINISHED);
     return NULL;
 }
 
+static int fail(char *buffer, size_t capacity, const char *message) {
+    if (buffer && capacity) {
+        snprintf(buffer, capacity, "%s", message);
+    }
+    return -1;
+}
+
 int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *nor_path,
-                   char *error_message, unsigned long error_capacity) {
-    if (!qemu_ios_runtime_available()) {
-        set_error(error_message, error_capacity, "The QEMU runtime is not linked into this app build.");
-        return -1;
+                   const char *log_path, char *error_message, size_t error_capacity) {
+    if (!bootrom_path || !nand_path || !nor_path || !log_path) {
+        return fail(error_message, error_capacity, "BootROM, NAND, and NOR paths are required.");
     }
-    if (!qemu_ios_stikjit_debugger_attached()) {
-        set_error(error_message, error_capacity, "Enable JIT for this app in SideStore, then return here.");
-        return -1;
+    /* The machine exits the process on bad paths, so check them up front. */
+    struct stat info;
+    if (stat(bootrom_path, &info) != 0 || !S_ISREG(info.st_mode)) {
+        return fail(error_message, error_capacity, "BootROM path is missing or is not a file.");
     }
-    if (!bootrom_path || !nand_path || !nor_path) {
-        set_error(error_message, error_capacity, "BootROM, NAND, and NOR paths are required.");
-        return -1;
+    if (stat(nor_path, &info) != 0 || !S_ISREG(info.st_mode)) {
+        return fail(error_message, error_capacity, "NOR path is missing or is not a file.");
     }
-    struct stat path_info;
-    if (stat(bootrom_path, &path_info) != 0 || !S_ISREG(path_info.st_mode)) {
-        set_error(error_message, error_capacity, "BootROM path is missing or is not a file.");
-        return -1;
-    }
-    if (stat(nor_path, &path_info) != 0 || !S_ISREG(path_info.st_mode)) {
-        set_error(error_message, error_capacity, "NOR path is missing or is not a file.");
-        return -1;
-    }
-    if (stat(nand_path, &path_info) != 0 || !S_ISDIR(path_info.st_mode)) {
-        set_error(error_message, error_capacity, "NAND must be an extracted folder; QEMU cannot boot a single NAND file.");
-        return -1;
+    if (stat(nand_path, &info) != 0 || !S_ISDIR(info.st_mode)) {
+        return fail(error_message, error_capacity,
+                    "NAND must be an extracted folder; QEMU cannot boot a single NAND file.");
     }
     if (strchr(bootrom_path, ',') || strchr(nand_path, ',') || strchr(nor_path, ',')) {
-        set_error(error_message, error_capacity, "Image paths containing commas are not supported.");
-        return -1;
+        return fail(error_message, error_capacity, "Image paths containing commas are not supported.");
+    }
+    /* The NAND model builds page paths in a 200 byte buffer. */
+    if (strlen(nand_path) > 200 - sizeof("/cs0/4294967295.page")) {
+        return fail(error_message, error_capacity, "The NAND folder name is too long. Please shorten it.");
+    }
+    if (snprintf(machine_argument, sizeof(machine_argument), "iPod-Touch,bootrom=%s,nand=%s,nor=%s",
+                 bootrom_path, nand_path, nor_path) >= (int)sizeof(machine_argument) ||
+        snprintf(log_argument, sizeof(log_argument), "%s", log_path) >= (int)sizeof(log_argument)) {
+        return fail(error_message, error_capacity, "The firmware paths are too long.");
+    }
+    if (qemu_ios_jit_check() != QEMU_IOS_JIT_READY) {
+        return fail(error_message, error_capacity, "Enable JIT for this app, then return here.");
     }
 
-    int expected = 0;
-    if (!atomic_compare_exchange_strong(&qemu_state, &expected, 1)) {
-        set_error(error_message, error_capacity, "QEMU is already starting or running.");
-        return -1;
+    int expected = QEMU_IOS_STATE_IDLE;
+    if (!atomic_compare_exchange_strong(&engine_state, &expected, QEMU_IOS_STATE_STARTING)) {
+        return fail(error_message, error_capacity,
+                    expected == QEMU_IOS_STATE_FINISHED
+                        ? "Close and reopen the app to boot the iPod again."
+                        : "The iPod is already running.");
     }
 
-    const char *home_path = getenv("HOME");
-    if (!home_path || snprintf(qemu_log_path, sizeof(qemu_log_path),
-                               "%s/Documents/QEMUFiles/qemu.log", home_path) >=
-                      (int)sizeof(qemu_log_path)) {
-        atomic_store(&qemu_state, 0);
-        set_error(error_message, error_capacity, "Could not create the QEMU log path.");
-        return -1;
-    }
-
-    const char *arguments[] = {
-        "qemu-system-arm",
-        "-M", NULL,
-        "-cpu", "max",
-        "-m", "128M",
-        "-d", "unimp",
-        /* iOS display bridge will be initialized by the host app. */
-        "-serial", "null",
-        "-accel", "tcg,split-wx=on,tb-size=64",
-        "-D", qemu_log_path
-    };
-    int written = snprintf(qemu_machine_argument, sizeof(qemu_machine_argument),
-                          "iPod-Touch,bootrom=%s,nand=%s,nor=%s",
-                          bootrom_path, nand_path, nor_path);
-    if (written < 0 || (size_t)written >= sizeof(qemu_machine_argument)) {
-        atomic_store(&qemu_state, 0);
-        set_error(error_message, error_capacity, "The firmware folder paths are too long.");
-        return -1;
-    }
-
-    qemu_argc = (int)(sizeof(arguments) / sizeof(arguments[0]));
-    for (int i = 0; i < qemu_argc; ++i) {
-        qemu_argv[i] = (char *)arguments[i];
-    }
-    qemu_argv[2] = qemu_machine_argument;
-    qemu_argv[qemu_argc] = NULL;
-
-    int result = pthread_create(&qemu_thread, NULL, qemu_worker, NULL);
+    pthread_t thread;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, ENGINE_STACK_SIZE);
+    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    pthread_attr_set_qos_class_np(&attributes, QOS_CLASS_USER_INTERACTIVE, 0);
+    int result = pthread_create(&thread, &attributes, engine_thread, NULL);
+    pthread_attr_destroy(&attributes);
     if (result != 0) {
-        atomic_store(&qemu_state, 0);
-        set_error(error_message, error_capacity, "Could not create the QEMU worker thread.");
-        return -1;
+        atomic_store(&engine_state, QEMU_IOS_STATE_IDLE);
+        return fail(error_message, error_capacity, "Could not create the QEMU thread.");
     }
-    set_error(error_message, error_capacity, "QEMU boot requested.");
     return 0;
 }
 
-int qemu_ios_stop(char *error_message, unsigned long error_capacity) {
-    if (!qemu_ios_runtime_available()) {
-        set_error(error_message, error_capacity, "The QEMU runtime is not linked into this app build.");
-        return -1;
+void qemu_ios_request_stop(void) {
+    if (atomic_load(&engine_state) == QEMU_IOS_STATE_RUNNING) {
+        qemu_system_shutdown_request(QEMU_SHUTDOWN_CAUSE_HOST_QMP_QUIT);
     }
-    if (atomic_load(&qemu_state) == 0) {
-        set_error(error_message, error_capacity, "QEMU is not running.");
-        return -1;
-    }
-    engine_shutdown(QEMU_SHUTDOWN_HOST_QMP_QUIT);
-    pthread_join(qemu_thread, NULL);
-    set_error(error_message, error_capacity, "QEMU stopped.");
-    return 0;
 }

@@ -9,6 +9,11 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+    # Written by .github/scripts/build-ios-qemu-runtime.sh, which has to run
+    # before xcodegen. It holds the link flags for the QEMU engine.
+    configFiles:
+      Debug: build/qemu-runtime/QEMURuntime.xcconfig
+      Release: build/qemu-runtime/QEMURuntime.xcconfig
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nuclear616.ipod2gqemu
@@ -23,4 +28,3 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO
-        OTHER_LDFLAGS: "$(inherited) -Wl,-force_load,$(PROJECT_DIR)/build/qemu-runtime/libQEMURuntime.a -L$(PROJECT_DIR)/build/qemu-runtime/ios-dependencies -lcrypto -lbz2"

@@ -2,9 +2,10 @@ name: Build IPA with iOS QEMU Runtime
 
 on:
   push:
-    branches: [main, work/ios-qemu-runtime]
+    branches: [main, work/ios-qemu-runtime, "claude/**"]
     paths:
       - "Sources/**"
+      - "engine/**"
       - "project.yml"
       - ".github/scripts/build-ios-qemu-runtime.sh"
       - ".github/workflows/build-ipa.yml"
@@ -34,7 +35,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: devos50/qemu-ios
-          ref: ipod_touch_2g
+          # Tip of the ipod_touch_2g branch that engine/patches applies to.
+          ref: 328815631bd1f5ed388c2dc3393ab030fa8725ac
           path: upstream-qemu-ios
           submodules: false
 
@@ -63,6 +65,13 @@ jobs:
       - name: Install QEMU Python build helper
         run: python -m pip install --upgrade pip setuptools distlib six pyparsing pyyaml mako
 
+      - name: Restore iOS dependency sysroot
+        id: sysroot
+        uses: actions/cache/restore@v4
+        with:
+          path: upstream-utm/scripts/sysroot-iOS-arm64
+          key: ios-sysroot-${{ runner.os }}-${{ hashFiles('.github/scripts/build-ios-qemu-runtime.sh', 'upstream-utm/scripts/build_dependencies.sh') }}
+
       - name: Build QEMU ARM runtime and iOS dependencies
         shell: bash
         run: |
@@ -73,27 +82,42 @@ jobs:
             exit 1
           fi
 
+      - name: Save iOS dependency sysroot
+        if: always() && steps.sysroot.outputs.cache-hit != 'true' && hashFiles('upstream-utm/scripts/sysroot-iOS-arm64/.complete') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: upstream-utm/scripts/sysroot-iOS-arm64
+          key: ${{ steps.sysroot.outputs.cache-primary-key }}
+
+      # project.yml takes the engine's link flags from the xcconfig file that
+      # engine/collect-runtime.py writes.
       - name: Generate Xcode project
         run: xcodegen generate
 
       - name: Link the QEMU runtime into the iOS app
         shell: bash
         run: |
-          set -euxo pipefail
-          DEPS="$PWD/build/qemu-runtime/ios-dependencies"
-          # libQEMURuntime.a is a flattened archive of all QEMU build .o files.
-          # Do not link the same Meson archives again (qemuutil/fdt/dbus-display1):
-          # doing so pulls duplicate definitions from their archive members.
-          QEMU_LINK_FLAGS="-Wl,-export_dynamic -force_load $PWD/build/qemu-runtime/libQEMURuntime.a -L$DEPS -lglib-2.0 -lgobject-2.0 -lgmodule-2.0 -lgio-2.0 -lpixman-1 -lcrypto -lssl -lffi -liconv -lintl -lpcre2-8 -lz -lbz2 -lresolv -lm -framework Foundation -framework CoreFoundation -framework Security -framework IOKit -lutil"
+          set -euo pipefail
           xcodebuild \
             -project iPod2GQEMU.xcodeproj \
             -scheme iPod2GQEMU \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/DerivedData \
-            OTHER_LDFLAGS="$QEMU_LINK_FLAGS" \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+      - name: Check that the engine is in the app
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="build/DerivedData/Build/Products/Release-iphoneos/iPod2GQEMU.app/iPod2GQEMU"
+          xcrun lipo "$APP" -verify_arch arm64
+          xcrun nm "$APP" > build/symbols.txt
+          for symbol in _qemu_init _qemu_ios_bridge_attach _qemu_ios_jit_prepare _ipod_touch_machine_init; do
+            grep -qw -- "$symbol" build/symbols.txt || { echo "missing $symbol" >&2; exit 1; }
+          done
+          ls -l "$APP"
 
       - name: Package unsigned IPA
         run: |
@@ -112,6 +136,7 @@ jobs:
           path: |
             build/qemu-runtime/
             build/qemu-build.log
+            build/symbols.txt
           if-no-files-found: warn
           retention-days: 14
 

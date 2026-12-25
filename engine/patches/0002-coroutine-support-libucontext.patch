@@ -1,0 +1,37 @@
+diff --git a/meson.build b/meson.build
+index 6c77d96..a5ef7e3 100644
+--- a/meson.build
++++ b/meson.build
+@@ -321,7 +321,11 @@ supported_backends = []
+ if targetos == 'windows'
+   supported_backends += ['windows']
+ else
+-  if targetos != 'darwin' and cc.links(ucontext_probe)
++  # iOS has neither ucontext nor a usable sigaltstack; use libucontext there.
++  if cc.has_header('libucontext/libucontext.h')
++    supported_backends += ['ucontext']
++    add_project_arguments('-DCONFIG_LIBUCONTEXT', language: 'c')
++  elif targetos != 'darwin' and cc.links(ucontext_probe)
+     supported_backends += ['ucontext']
+   endif
+   supported_backends += ['sigaltstack']
+diff --git a/util/coroutine-ucontext.c b/util/coroutine-ucontext.c
+index 7b304c7..8a58cd2 100644
+--- a/util/coroutine-ucontext.c
++++ b/util/coroutine-ucontext.c
+@@ -23,7 +23,15 @@
+ #define _FORTIFY_SOURCE 0
+ 
+ #include "qemu/osdep.h"
++#ifdef CONFIG_LIBUCONTEXT
++#include <libucontext/libucontext.h>
++#define ucontext_t libucontext_ucontext_t
++#define getcontext libucontext_getcontext
++#define makecontext libucontext_makecontext
++#define swapcontext libucontext_swapcontext
++#else
+ #include <ucontext.h>
++#endif
+ #include "qemu/coroutine_int.h"
+ #include "qemu/coroutine-tls.h"
+ 

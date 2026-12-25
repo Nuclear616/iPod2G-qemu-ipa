@@ -1,23 +1,44 @@
+/* Engine lifecycle and JIT checks. Also serves as the Swift bridging header. */
 #ifndef QEMU_IOS_RUNTIME_H
 #define QEMU_IOS_RUNTIME_H
 
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "QEMUBridge.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-bool qemu_ios_runtime_available(void);
-bool qemu_ios_jit_available(void);
-bool qemu_ios_stikjit_requires_universal(void);
-bool qemu_ios_stikjit_debugger_attached(void);
-void *JIT26PrepareRegion(void *address, size_t length);
-void JIT26Detach(void);
-void qemu_ios_ipod_touch_home_button(bool pressed);
+typedef enum {
+    QEMU_IOS_STATE_IDLE = 0,
+    QEMU_IOS_STATE_STARTING = 1,
+    QEMU_IOS_STATE_RUNNING = 2,
+    /*
+     * QEMU cannot be initialized twice in one process, so this is final: the
+     * app has to be relaunched before the iPod can boot again.
+     */
+    QEMU_IOS_STATE_FINISHED = 3,
+} qemu_ios_engine_state;
+
+typedef enum {
+    QEMU_IOS_JIT_READY = 0,
+    /* No debugger has enabled JIT for this process. */
+    QEMU_IOS_JIT_NOT_ENABLED = 1,
+    /* iOS 26+: JIT was enabled, but nothing is attached to prepare memory. */
+    QEMU_IOS_JIT_HELPER_DETACHED = 2,
+    /* JIT is enabled, but iOS still refuses executable memory. */
+    QEMU_IOS_JIT_REFUSED = 3,
+} qemu_ios_jit_status;
+
+qemu_ios_jit_status qemu_ios_jit_check(void);
+qemu_ios_engine_state qemu_ios_state(void);
+
 int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *nor_path,
-                   char *error_message, unsigned long error_capacity);
-int qemu_ios_stop(char *error_message, unsigned long error_capacity);
+                   const char *log_path, char *error_message, size_t error_capacity);
+/* Asks the machine to stop; the state becomes FINISHED once it has. */
+void qemu_ios_request_stop(void);
 
 #ifdef __cplusplus
 }

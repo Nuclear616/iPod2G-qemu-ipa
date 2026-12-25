@@ -26,7 +26,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: devos50/qemu-ios
-          ref: ipod_touch_2g
+          # Tip of the ipod_touch_2g branch that engine/patches applies to.
+          ref: 328815631bd1f5ed388c2dc3393ab030fa8725ac
           path: upstream-qemu-ios
           submodules: false
 

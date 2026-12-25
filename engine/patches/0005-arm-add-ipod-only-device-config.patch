@@ -1,0 +1,39 @@
+diff --git a/configs/devices/arm-softmmu/ipod.mak b/configs/devices/arm-softmmu/ipod.mak
+new file mode 100644
+index 0000000..47ea923
+--- /dev/null
++++ b/configs/devices/arm-softmmu/ipod.mak
+@@ -0,0 +1,2 @@
++# Only the machine that the iPod touch app runs.
++CONFIG_IPOD_TOUCH_2G=y
+diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
+index 14d4b3d..e98d874 100644
+--- a/hw/arm/Kconfig
++++ b/hw/arm/Kconfig
+@@ -681,6 +681,10 @@ config ARMSSE
+     select SSE_TIMER
+ 
+ config IPOD_TOUCH_2G
+-     bool
+-     select IPOD_TOUCH_2G
+-     select PL192
+\ No newline at end of file
++    bool
++    select FRAMEBUFFER
++    select I2C
++    select PL080
++    select PL192
++    select SSI
++    select UNIMP
+diff --git a/hw/char/meson.build b/hw/char/meson.build
+index 006d20f..18862a9 100644
+--- a/hw/char/meson.build
++++ b/hw/char/meson.build
+@@ -25,6 +25,7 @@ system_ss.add(when: 'CONFIG_AVR_USART', if_true: files('avr_usart.c'))
+ system_ss.add(when: 'CONFIG_COLDFIRE', if_true: files('mcf_uart.c'))
+ system_ss.add(when: 'CONFIG_DIGIC', if_true: files('digic-uart.c'))
+ system_ss.add(when: 'CONFIG_EXYNOS4', if_true: files('exynos4210_uart.c'))
++system_ss.add(when: 'CONFIG_IPOD_TOUCH_2G', if_true: files('exynos4210_uart.c'))
+ system_ss.add(when: 'CONFIG_OMAP', if_true: files('omap_uart.c'))
+ system_ss.add(when: 'CONFIG_RASPI', if_true: files('bcm2835_aux.c'))
+ system_ss.add(when: 'CONFIG_RENESAS_SCI', if_true: files('renesas_sci.c'))

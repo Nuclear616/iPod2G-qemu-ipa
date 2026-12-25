@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 @main
@@ -20,13 +21,20 @@ final class QEMUFileStore: ObservableObject {
     @Published var importProgress: Double? = nil
     @Published private(set) var availableStorage = "Checking…"
     @Published private(set) var isRunning = false
-    @Published private(set) var jitAvailable = false
+    @Published private(set) var isPaused = false
+    /// QEMU can only be initialized once per process.
+    @Published private(set) var needsRelaunch = false
+    @Published private(set) var jitStatus = QEMU_IOS_JIT_NOT_ENABLED
+    private var stateTimer: Timer?
+
+    var jitAvailable: Bool { jitStatus == QEMU_IOS_JIT_READY }
 
     private var storageDirectory: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("QEMUFiles", isDirectory: true)
     }
 
+    private static let logName = "qemu.log"
     private let rawNANDCapacity = Int64(8) * 1024 * 1024 * 1024
     private let storageHeadroom = Int64(512) * 1024 * 1024
 
@@ -34,99 +42,130 @@ final class QEMUFileStore: ObservableObject {
         ("BootROM", false), ("NOR", false), ("NAND", false)
     ]
 
+    private struct BootAssets {
+        var bootrom: URL?
+        var nor: URL?
+        var nand: URL?
+    }
+
     private func refreshBootAssetStatus() {
-        let bootromFound = locateAsset(["bootrom", "s5l8720"]) != nil
-        let norFound = locateAsset(["nor", "n72apnor"]) != nil
-        let nandFound = locateAsset(["nand", "n72apnand"]) != nil
-        DispatchQueue.main.async {
-            self.bootAssetStatus = [
-                ("BootROM", bootromFound), ("NOR", norFound), ("NAND", nandFound)
-            ]
+        let roots = files
+        DispatchQueue.global(qos: .userInitiated).async {
+            let assets = Self.locateBootAssets(in: roots)
+            DispatchQueue.main.async {
+                self.bootAssetStatus = [
+                    ("BootROM", assets.bootrom != nil), ("NOR", assets.nor != nil), ("NAND", assets.nand != nil)
+                ]
+            }
         }
     }
 
     var canBoot: Bool {
-        qemu_ios_runtime_available() && jitAvailable && bootAssetStatus.allSatisfy(\.found)
+        !needsRelaunch && jitAvailable && bootAssetStatus.allSatisfy(\.found)
+    }
+
+    var jitDescription: String {
+        switch jitStatus {
+        case QEMU_IOS_JIT_READY: return "JIT is enabled for this app"
+        case QEMU_IOS_JIT_HELPER_DETACHED: return "Reopen the app through StikJIT with the universal script"
+        case QEMU_IOS_JIT_REFUSED: return "iOS refused executable memory; enable JIT again"
+        default: return "Enable JIT in SideStore, then return here"
+        }
     }
 
     func refreshJITStatus() {
-        jitAvailable = qemu_ios_jit_available()
-        if !jitAvailable && !isRunning && qemu_ios_runtime_available() {
-            status = "Enable JIT for iPod2GQEMU in SideStore, then return here."
-        }
+        // Once the engine has its memory, the helper detaches; that is fine.
+        guard !isRunning, !needsRelaunch else { return }
+        jitStatus = qemu_ios_jit_check()
+        if !jitAvailable { status = jitDescription }
     }
 
     func startBoot() {
         refreshJITStatus()
-        guard jitAvailable else {
-            status = "Enable JIT for iPod2GQEMU in SideStore, then return here."
-            return
-        }
-        guard let bootrom = locateAsset(["bootrom", "s5l8720"]),
-              let nand = locateAsset(["nand", "n72apnand"]),
-              let nor = locateAsset(["nor", "n72apnor"]) else {
+        guard jitAvailable else { return }
+        let assets = Self.locateBootAssets(in: files)
+        guard let bootrom = assets.bootrom, let nand = assets.nand, let nor = assets.nor else {
             status = "Import the matching BootROM, NOR, and NAND images first."
             return
         }
 
-        var errorBuffer = [CChar](repeating: 0, count: 512)
-        let result = bootrom.path.withCString { bootromPath in
-            nand.path.withCString { nandPath in
-                nor.path.withCString { norPath in
-                    errorBuffer.withUnsafeMutableBufferPointer { buffer in
-                        qemu_ios_start(bootromPath, nandPath, norPath, buffer.baseAddress, UInt(buffer.count))
-                    }
-                }
-            }
+        let log = storageDirectory.appendingPathComponent(Self.logName)
+        var message = [CChar](repeating: 0, count: 512)
+        guard qemu_ios_start(bootrom.path, nand.path, nor.path, log.path, &message, message.count) == 0 else {
+            status = String(cString: message)
+            return
         }
-        status = String(cString: errorBuffer)
-        if result == 0 { isRunning = true }
+        status = "The iPod is starting."
+        isPaused = false
+        isRunning = true
+        // Keep the host from dimming the screen while the guest is in use.
+        UIApplication.shared.isIdleTimerDisabled = true
+        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.checkEngineState()
+        }
     }
 
-    func pressHome() {
+    /// The machine can also stop by itself, for example if the guest powers off.
+    private func checkEngineState() {
+        guard qemu_ios_state() == QEMU_IOS_STATE_FINISHED else { return }
+        stateTimer?.invalidate()
+        stateTimer = nil
+        UIApplication.shared.isIdleTimerDisabled = false
+        isRunning = false
+        needsRelaunch = true
+        status = "The iPod has stopped. Close and reopen the app to boot it again."
+    }
+
+    func setPaused(_ paused: Bool) {
         guard isRunning else { return }
-        qemu_ios_ipod_touch_home_button(true)
-        qemu_ios_ipod_touch_home_button(false)
+        isPaused = paused
+        qemu_ios_set_paused(paused)
+    }
+
+    /// iOS suspends the app in the background. Stop the guest's clock as well,
+    /// or it would see time jump and run into its watchdogs on return.
+    func setInBackground(_ inBackground: Bool) {
+        guard isRunning else { return }
+        qemu_ios_set_paused(inBackground || isPaused)
     }
 
     func stopBoot() {
-        DispatchQueue.global(qos: .userInitiated).async {
-            var errorBuffer = [CChar](repeating: 0, count: 512)
-            let result = errorBuffer.withUnsafeMutableBufferPointer { buffer in
-                qemu_ios_stop(buffer.baseAddress, UInt(buffer.count))
-            }
-            let message = String(cString: errorBuffer)
-            DispatchQueue.main.async {
-                self.status = result == 0 ? message : "Stop failed: \(message)"
-                self.isRunning = false
-            }
-        }
+        status = "Stopping the iPod…"
+        qemu_ios_request_stop()
     }
 
-    private func locateAsset(_ hints: [String]) -> URL? {
-        // Stream through the NAND tree instead of materializing every URL at once.
-        // A large NAND may contain many thousands of files; compactMap into an
-        // array can spike memory and terminate the app on iOS.
-        let normalizedHints = hints.map { $0.lowercased().filter { $0.isLetter || $0.isNumber } }
-
-        func matches(_ candidate: URL) -> Bool {
-            let normalizedName = candidate.lastPathComponent.lowercased().filter { $0.isLetter || $0.isNumber }
-            return normalizedHints.contains { normalizedName == $0 || normalizedName.contains($0) }
-        }
-
-        for root in files {
-            if matches(root) { return root }
-            guard let enumerator = FileManager.default.enumerator(
-                at: root,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
-
-            while let candidate = enumerator.nextObject() as? URL {
-                if matches(candidate) { return candidate }
+    /// Finds the images by name. NAND is recognised by its layout, a folder with
+    /// one subfolder per chip (cs0…cs3), and is never searched any further since
+    /// it holds more than a hundred thousand page files.
+    private static func locateBootAssets(in roots: [URL]) -> BootAssets {
+        let fileManager = FileManager.default
+        var assets = BootAssets()
+        var level = roots
+        for _ in 0..<4 {
+            var next: [URL] = []
+            for item in level {
+                var isDirectory: ObjCBool = false
+                guard fileManager.fileExists(atPath: item.path, isDirectory: &isDirectory) else { continue }
+                if isDirectory.boolValue {
+                    if fileManager.fileExists(atPath: item.appendingPathComponent("cs0").path) {
+                        assets.nand = assets.nand ?? item
+                    } else {
+                        next += (try? fileManager.contentsOfDirectory(
+                            at: item, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+                    }
+                    continue
+                }
+                let name = item.lastPathComponent.lowercased()
+                if ["zip", "log", "txt", "md"].contains(item.pathExtension.lowercased()) { continue }
+                if name.contains("bootrom") || name.contains("s5l8720") {
+                    assets.bootrom = assets.bootrom ?? item
+                } else if name.contains("nor") {
+                    assets.nor = assets.nor ?? item
+                }
             }
+            level = next
         }
-        return nil
+        return assets
     }
 
     init() {
@@ -210,7 +249,7 @@ final class QEMUFileStore: ObservableObject {
             at: storageDirectory,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
-        ))?.sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending } ?? []
+        ))?.filter { $0.lastPathComponent != Self.logName }.sorted { $0.lastPathComponent.localizedCaseInsensitiveCompare($1.lastPathComponent) == .orderedAscending } ?? []
     }
 
     private func refreshAvailableStorage() {
@@ -320,10 +359,27 @@ final class QEMUFileStore: ObservableObject {
 }
 
 struct ClassicRootView: View {
+    @EnvironmentObject private var fileStore: QEMUFileStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab = 0
     private let pageWidth: CGFloat = 560
 
     var body: some View {
+        Group {
+            if fileStore.isRunning {
+                EmulatorScreen()
+            } else {
+                pages
+            }
+        }
+        .onAppear { fileStore.refreshJITStatus() }
+        .onChange(of: scenePhase) { _, phase in
+            fileStore.setInBackground(phase == .background)
+            if phase == .active { fileStore.refreshJITStatus() }
+        }
+    }
+
+    private var pages: some View {
         VStack(spacing: 0) {
             Group {
                 switch selectedTab {
@@ -418,7 +474,6 @@ struct ClassicTabBar: View {
 
 struct BootQEMUPage: View {
     @EnvironmentObject private var fileStore: QEMUFileStore
-    @Environment(\.scenePhase) private var scenePhase
     private let brass = Color(red: 0.77, green: 0.65, blue: 0.39)
 
     var body: some View {
@@ -432,21 +487,21 @@ struct BootQEMUPage: View {
                         Image(systemName: "bolt.circle.fill").font(.system(size: 25)).foregroundStyle(.orange)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("QEMU ARM engine").font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
-                            Text(qemu_ios_runtime_available() ? "N72AP runtime linked" : "QEMU runtime archive is not linked").font(.system(size: 11)).foregroundStyle(.white.opacity(0.55))
+                            Text("N72AP machine built in").font(.system(size: 11)).foregroundStyle(.white.opacity(0.55))
                         }
                         Spacer()
-                        Text(fileStore.isRunning ? "RUNNING" : "OFFLINE")
+                        Text(fileStore.needsRelaunch ? "STOPPED" : "OFFLINE")
                             .font(.system(size: 9, weight: .heavy, design: .monospaced))
-                            .foregroundStyle(fileStore.isRunning ? .green : .orange)
+                            .foregroundStyle(.orange)
                             .padding(.horizontal, 8).padding(.vertical, 5)
-                            .background((fileStore.isRunning ? Color.green : Color.orange).opacity(0.12), in: Capsule())
+                            .background(Color.orange.opacity(0.12), in: Capsule())
                     }
                     HStack(spacing: 10) {
                         Image(systemName: fileStore.jitAvailable ? "checkmark.circle.fill" : "bolt.slash.circle")
                             .font(.system(size: 22)).foregroundStyle(fileStore.jitAvailable ? .green : .orange)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("StikJIT").font(.system(size: 13, weight: .bold)).foregroundStyle(.white)
-                            Text(fileStore.jitAvailable ? "Debugger attached • JIT26 handshake runs at boot" : "Enable JIT in SideStore, then return here")
+                            Text(fileStore.jitDescription)
                                 .font(.system(size: 10)).foregroundStyle(.white.opacity(0.55))
                         }
                         Spacer()
@@ -471,17 +526,14 @@ struct BootQEMUPage: View {
                             .font(.system(size: 10))
                             .foregroundStyle(.white.opacity(0.45))
                     }
-                    Button {
-                        if fileStore.isRunning { fileStore.stopBoot() }
-                        else { fileStore.startBoot() }
-                    } label: {
-                        Label(fileStore.isRunning ? "Stop iPod" : "Boot iPod", systemImage: fileStore.isRunning ? "stop.fill" : "power")
+                    Button { fileStore.startBoot() } label: {
+                        Label("Boot iPod", systemImage: "power")
                             .font(.system(size: 15, weight: .bold))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 13)
-                             .foregroundStyle(.white.opacity(fileStore.canBoot || fileStore.isRunning ? 1 : 0.42))
+                             .foregroundStyle(.white.opacity(fileStore.canBoot ? 1 : 0.42))
                             .background(LinearGradient(
-                                colors: fileStore.canBoot || fileStore.isRunning
+                                colors: fileStore.canBoot
                                     ? [Color(red: 0.36, green: 0.67, blue: 0.94), Color(red: 0.13, green: 0.42, blue: 0.78), Color(red: 0.06, green: 0.26, blue: 0.57)]
                                     : [Color(white: 0.42), Color(white: 0.22)],
                                 startPoint: .top, endPoint: .bottom
@@ -497,47 +549,16 @@ struct BootQEMUPage: View {
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.35), lineWidth: 1))
                             .shadow(color: .black.opacity(0.25), radius: 2, y: 2)
                     }
-                    .buttonStyle(.plain).disabled(!fileStore.canBoot && !fileStore.isRunning)
-                    if fileStore.isRunning {
-                        Button {
-                            fileStore.pressHome()
-                        } label: {
-                            ZStack {
-                                Circle()
-                                    .fill(LinearGradient(
-                                        colors: [Color(white: 0.62), Color(white: 0.10), Color(white: 0.38)],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ))
-                                    .frame(width: 62, height: 62)
-                                    .shadow(color: .black.opacity(0.5), radius: 3, y: 2)
-                                Circle().stroke(.white.opacity(0.34), lineWidth: 1).frame(width: 54, height: 54)
-                                RoundedRectangle(cornerRadius: 4)
-                                    .stroke(.white.opacity(0.8), lineWidth: 2)
-                                    .frame(width: 18, height: 18)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Press the iPod Home button")
-                    }
+                    .buttonStyle(.plain).disabled(!fileStore.canBoot)
                     Text(fileStore.status).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.45))
                 }
                 .padding(16).background(ClassicPanel())
-
-                QEMUDisplayView(isRunning: fileStore.isRunning)
-                    .padding(.horizontal, 14)
 
                 Text("320×480 SCREEN • CLASSIC UI")
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .tracking(1.2).foregroundStyle(Color(red: 0.30, green: 0.24, blue: 0.17).opacity(0.72))
             }
             .padding(.horizontal, 14).padding(.bottom, 18)
-        }
-        .onAppear { fileStore.refreshJITStatus() }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active { fileStore.refreshJITStatus() }
         }
     }
 
