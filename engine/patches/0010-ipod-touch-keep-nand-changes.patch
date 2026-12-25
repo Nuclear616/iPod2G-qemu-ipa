@@ -494,10 +494,10 @@ index 891b1e2..74451f3 100644
  static const TypeInfo ipod_touch_fmss_info = {
 diff --git a/hw/arm/ipod_touch_nand.c b/hw/arm/ipod_touch_nand.c
 new file mode 100644
-index 0000000..3c9ff9f
+index 0000000..da477ca
 --- /dev/null
 +++ b/hw/arm/ipod_touch_nand.c
-@@ -0,0 +1,405 @@
+@@ -0,0 +1,564 @@
 +/*
 + * The flash chips of the iPod Touch 2G
 + *
@@ -520,14 +520,20 @@ index 0000000..3c9ff9f
 + *                    0 if it did not change, or else the number of its slot + 1
 + *   slots            4096 bytes each
 + *
-+ * New data goes to an unused slot before the table refers to it.
++ * New data goes to an unused slot before the table refers to it. The magic is
++ * written last when the file is set up.
++ *
++ * The file system in the image takes up 500 MB, almost all of it in use. When a file
++ * for the changes is set up, let the file system grow to the size of the flash.
 + */
 +#include "qemu/osdep.h"
 +#include "qemu/bitmap.h"
 +#include "qemu/bswap.h"
++#include "qemu/cutils.h"
 +#include "qemu/error-report.h"
 +#include "qapi/error.h"
 +#include "hw/arm/ipod_touch_nand.h"
++#include <zlib.h>
 +
 +/* A virtual block consists of two blocks of each chip */
 +#define PAGES_PER_VBLOCK     (NAND_NUM_CS * 2 * NAND_PAGES_PER_BLOCK)
@@ -538,6 +544,7 @@ index 0000000..3c9ff9f
 +#define VBLOCK_SHIFT         (FIRST_DATA_VBLOCK - FIRST_IMAGE_VBLOCK)
 +/* The last one identifies the format and is not part of the translation */
 +#define LAST_DATA_VBLOCK     (NUM_VBLOCKS - 2)
++#define NUM_LOGICAL_PAGES    ((LAST_DATA_VBLOCK - FIRST_DATA_VBLOCK + 1) * PAGES_PER_VBLOCK)
 +
 +/* Pages in virtual block 0 of the image */
 +#define FIRST_MAP_PAGE       5
@@ -554,6 +561,33 @@ index 0000000..3c9ff9f
 +#define HEADER_SIZE          4096
 +#define TABLE_SIZE           (NUM_PAGES * sizeof(uint32_t))
 +#define SLOTS_OFFSET         (HEADER_SIZE + TABLE_SIZE)
++
++/* The partition table; its sectors and the blocks of the file system are pages */
++#define MBR_FIRST_SIZE       (446 + 12)
++#define GPT_HEADER_PAGE      1
++#define GPT_HEADER_SIZE      12
++#define GPT_HEADER_CRC       16
++#define GPT_ENTRIES_PAGE     72
++#define GPT_NUM_ENTRIES      80
++#define GPT_ENTRY_SIZE       84
++#define GPT_ENTRIES_CRC      88
++#define GPT_ENTRY_FIRST      32
++#define GPT_ENTRY_LAST       40
++
++/* The volume header of HFS+ */
++#define HFS_HEADER           1024
++#define HFS_HEADER_SIZE      512
++#define HFS_ALT_HEADER       (NAND_BYTES_PER_PAGE - 1024)
++#define HFS_ATTRIBUTES       4
++#define   HFS_UNMOUNTED          (1 << 8)
++#define   HFS_JOURNALED          (1 << 13)
++#define HFS_BLOCK_SIZE       40
++#define HFS_TOTAL_BLOCKS     44
++#define HFS_FREE_BLOCKS      48
++#define HFS_BITMAP_SIZE      112
++#define HFS_BITMAP_BLOCKS    124
++#define HFS_BITMAP_EXTENTS   128
++#define HFS_BITS_PER_BLOCK   (NAND_BYTES_PER_PAGE * 8)
 +
 +static const char magic[8] = "iPodNAN1";
 +
@@ -665,11 +699,29 @@ index 0000000..3c9ff9f
 +    return true;
 +}
 +
++/* Reads the current contents of a logical page. False if it was never written. */
++static bool read_logical(IPodTouchNAND *nand, uint32_t lpage, uint8_t *data, uint8_t *meta)
++{
++    if (nand->saved[lpage]) {
++        memset(meta, 0xff, NAND_BYTES_PER_META);
++        stl_le_p(meta + META_LOGICAL_PAGE, lpage);
++        stl_le_p(meta + 4, 0);
++        meta[META_TYPE] = TYPE_DATA;
++        return read_at(nand->changes_fd, data, NAND_BYTES_PER_PAGE,
++                       slot_offset(nand->saved[lpage] - 1));
++    }
++    if (!read_image(nand, lpage + FIRST_IMAGE_VBLOCK * PAGES_PER_VBLOCK, data, meta)) {
++        memset(data, 0xff, NAND_BYTES_PER_PAGE);
++        return false;
++    }
++    return true;
++}
++
 +/* Reads a page as it was when the guest started */
 +static bool read_original(IPodTouchNAND *nand, uint32_t vpage, uint8_t *data, uint8_t *meta)
 +{
 +    uint32_t vblock = vpage / PAGES_PER_VBLOCK;
-+    uint32_t lpage, i;
++    int i;
 +
 +    if (vblock == 0) {
 +        if (!read_image(nand, vpage, data, meta)) {
@@ -686,23 +738,20 @@ index 0000000..3c9ff9f
 +    } else if (vblock > LAST_DATA_VBLOCK) {
 +        return read_image(nand, vpage, data, meta);
 +    }
-+
-+    lpage = vpage - FIRST_DATA_VBLOCK * PAGES_PER_VBLOCK;
-+    if (nand->saved[lpage]) {
-+        memset(meta, 0xff, NAND_BYTES_PER_META);
-+        stl_le_p(meta + META_LOGICAL_PAGE, lpage);
-+        stl_le_p(meta + 4, 0);
-+        meta[META_TYPE] = TYPE_DATA;
-+        return read_at(nand->changes_fd, data, NAND_BYTES_PER_PAGE,
-+                       slot_offset(nand->saved[lpage] - 1));
-+    }
-+    return read_image(nand, vpage - VBLOCK_SHIFT * PAGES_PER_VBLOCK, data, meta);
++    return read_logical(nand, vpage - FIRST_DATA_VBLOCK * PAGES_PER_VBLOCK, data, meta);
 +}
 +
 +static bool save_page(IPodTouchNAND *nand, uint32_t lpage, const uint8_t *data)
 +{
 +    bool reuse = nand->free_slots->len > 0;
 +    uint32_t slot = nand->num_slots, old = nand->saved[lpage], entry;
++    uint8_t current[NAND_BYTES_PER_PAGE], meta[NAND_BYTES_PER_META];
++
++    /* The driver also moves pages around without changing them */
++    read_logical(nand, lpage, current, meta);
++    if (!memcmp(current, data, NAND_BYTES_PER_PAGE)) {
++        return true;
++    }
 +
 +    if (reuse) {
 +        slot = g_array_index(nand->free_slots, uint32_t, nand->free_slots->len - 1);
@@ -731,12 +780,9 @@ index 0000000..3c9ff9f
 +static bool load_changes(IPodTouchNAND *nand, off_t size)
 +{
 +    g_autofree unsigned long *used = NULL;
-+    char header[sizeof(magic)];
 +    uint32_t i, entry;
 +
-+    if (!read_at(nand->changes_fd, header, sizeof(header), 0) ||
-+        memcmp(header, magic, sizeof(magic)) ||
-+        !read_at(nand->changes_fd, nand->saved, TABLE_SIZE, HEADER_SIZE)) {
++    if (!read_at(nand->changes_fd, nand->saved, TABLE_SIZE, HEADER_SIZE)) {
 +        return false;
 +    }
 +    nand->num_slots = (size - SLOTS_OFFSET) / NAND_BYTES_PER_PAGE;
@@ -758,6 +804,119 @@ index 0000000..3c9ff9f
 +    return true;
 +}
 +
++static void set_bits(uint8_t *bitmap, uint32_t first, uint32_t count, bool value)
++{
++    for (; count; first++, count--) {
++        uint8_t bit = 0x80 >> (first % 8);
++
++        bitmap[first / 8] = value ? bitmap[first / 8] | bit : bitmap[first / 8] & ~bit;
++    }
++}
++
++/*
++ * Extends the file system and its partition to the end of the flash. The bitmap of
++ * used blocks gets a second extent, right after the old end of the file system.
++ */
++static bool grow_file_system(IPodTouchNAND *nand)
++{
++    uint8_t mbr[NAND_BYTES_PER_PAGE], gpt[NAND_BYTES_PER_PAGE], entries[NAND_BYTES_PER_PAGE];
++    uint8_t first[NAND_BYTES_PER_PAGE], last[NAND_BYTES_PER_PAGE], meta[NAND_BYTES_PER_META];
++    uint8_t *header = first + HFS_HEADER;
++    g_autofree uint8_t *bitmap = NULL;
++    uint32_t entries_page, entries_size, start, end, old_total, new_total, growth;
++    uint32_t bitmap_start, old_blocks, new_blocks, added, i;
++
++    if (!read_logical(nand, 0, mbr, meta) ||
++        !read_logical(nand, GPT_HEADER_PAGE, gpt, meta) || memcmp(gpt, "EFI PART", 8)) {
++        return false;
++    }
++    entries_page = ldl_le_p(gpt + GPT_ENTRIES_PAGE);
++    if (entries_page >= NUM_LOGICAL_PAGES || ldl_le_p(gpt + GPT_NUM_ENTRIES) != 1 ||
++        ldl_le_p(gpt + GPT_HEADER_SIZE) > NAND_BYTES_PER_PAGE ||
++        !read_logical(nand, entries_page, entries, meta)) {
++        return false;
++    }
++    entries_size = ldl_le_p(gpt + GPT_ENTRY_SIZE);
++    start = ldq_le_p(entries + GPT_ENTRY_FIRST);
++    end = ldq_le_p(entries + GPT_ENTRY_LAST);
++    if (entries_size > NAND_BYTES_PER_PAGE || end >= NUM_LOGICAL_PAGES - 1 || start >= end ||
++        !read_logical(nand, start, first, meta)) {
++        return false;
++    }
++    growth = NUM_LOGICAL_PAGES - 1 - end;
++
++    old_total = ldl_be_p(header + HFS_TOTAL_BLOCKS);
++    new_total = old_total + growth;
++    bitmap_start = ldl_be_p(header + HFS_BITMAP_EXTENTS);
++    old_blocks = ldl_be_p(header + HFS_BITMAP_EXTENTS + 4);
++    new_blocks = DIV_ROUND_UP(new_total, HFS_BITS_PER_BLOCK);
++    added = new_blocks - old_blocks;
++    if ((memcmp(header, "HX\0\5", 4) && memcmp(header, "H+\0\4", 4)) ||
++        !(ldl_be_p(header + HFS_ATTRIBUTES) & HFS_UNMOUNTED) ||
++        (ldl_be_p(header + HFS_ATTRIBUTES) & HFS_JOURNALED) ||
++        ldl_be_p(header + HFS_BLOCK_SIZE) != NAND_BYTES_PER_PAGE ||
++        !old_total || old_total > end - start + 1 ||
++        old_blocks != DIV_ROUND_UP(old_total, HFS_BITS_PER_BLOCK) ||
++        old_blocks != ldl_be_p(header + HFS_BITMAP_BLOCKS) || bitmap_start >= old_total ||
++        new_blocks <= old_blocks || growth <= added) {
++        return false;
++    }
++
++    /* The last block, for the copy of the volume header, moves */
++    bitmap = g_malloc0(new_blocks * NAND_BYTES_PER_PAGE);
++    for (i = 0; i < old_blocks; i++) {
++        if (!read_logical(nand, start + bitmap_start + i, bitmap + i * NAND_BYTES_PER_PAGE,
++                          meta)) {
++            return false;
++        }
++    }
++    set_bits(bitmap, old_total - 1, old_blocks * HFS_BITS_PER_BLOCK - old_total + 1, false);
++    set_bits(bitmap, old_total, added, true);
++    set_bits(bitmap, new_total - 1, 1, true);
++    for (i = 0; i < new_blocks; i++) {
++        uint32_t block = i < old_blocks ? bitmap_start + i : old_total + i - old_blocks;
++
++        if (!save_page(nand, start + block, bitmap + i * NAND_BYTES_PER_PAGE)) {
++            return false;
++        }
++    }
++
++    stl_be_p(header + HFS_TOTAL_BLOCKS, new_total);
++    stl_be_p(header + HFS_FREE_BLOCKS, ldl_be_p(header + HFS_FREE_BLOCKS) + growth - added);
++    stq_be_p(header + HFS_BITMAP_SIZE, (uint64_t)new_blocks * NAND_BYTES_PER_PAGE);
++    stl_be_p(header + HFS_BITMAP_BLOCKS, new_blocks);
++    stl_be_p(header + HFS_BITMAP_EXTENTS + 8, old_total);
++    stl_be_p(header + HFS_BITMAP_EXTENTS + 12, added);
++    memset(last, 0, sizeof(last));
++    memcpy(last + HFS_ALT_HEADER, header, HFS_HEADER_SIZE);
++
++    stq_le_p(entries + GPT_ENTRY_LAST, end + growth);
++    stl_le_p(gpt + GPT_ENTRIES_CRC, crc32(0, entries, entries_size));
++    stl_le_p(gpt + GPT_HEADER_CRC, 0);
++    stl_le_p(gpt + GPT_HEADER_CRC, crc32(0, gpt, ldl_le_p(gpt + GPT_HEADER_SIZE)));
++    stl_le_p(mbr + MBR_FIRST_SIZE, ldl_le_p(mbr + MBR_FIRST_SIZE) + growth);
++
++    return save_page(nand, start, first) && save_page(nand, start + new_total - 1, last) &&
++           save_page(nand, entries_page, entries) && save_page(nand, GPT_HEADER_PAGE, gpt) &&
++           save_page(nand, 0, mbr);
++}
++
++/* Starts over if an earlier attempt was interrupted */
++static bool create_changes(IPodTouchNAND *nand)
++{
++    if (ftruncate(nand->changes_fd, 0) < 0 || ftruncate(nand->changes_fd, SLOTS_OFFSET) < 0) {
++        return false;
++    }
++    if (!grow_file_system(nand)) {
++        if (nand->num_slots) {
++            errno = errno ?: EIO;
++            return false;
++        }
++        warn_report("the file system in the NAND image keeps its size");
++    }
++    return write_at(nand->changes_fd, magic, sizeof(magic), 0);
++}
++
 +static int open_temporary(void)
 +{
 +    g_autofree char *path = NULL;
@@ -772,6 +931,7 @@ index 0000000..3c9ff9f
 +bool ipod_touch_nand_open(IPodTouchNAND *nand, const char *path, const char *changes_path,
 +                          Error **errp)
 +{
++    char header[sizeof(magic)] = { 0 };
 +    struct stat st;
 +
 +    nand->path = g_strdup(path);
@@ -789,20 +949,18 @@ index 0000000..3c9ff9f
 +        changes_path = "a temporary file";
 +        nand->changes_fd = open_temporary();
 +    }
-+    if (nand->changes_fd < 0 || fstat(nand->changes_fd, &st) < 0) {
++    if (nand->changes_fd < 0 || fstat(nand->changes_fd, &st) < 0 ||
++        (st.st_size && !read_at(nand->changes_fd, header, MIN(st.st_size, sizeof(header)), 0))) {
 +        error_setg_errno(errp, errno, "could not open %s for the NAND changes", changes_path);
 +        return false;
 +    }
-+    if (st.st_size <= SLOTS_OFFSET) {
-+        /* It is new, or possibly was not completely set up the last time */
-+        st.st_size = SLOTS_OFFSET;
-+        if (ftruncate(nand->changes_fd, SLOTS_OFFSET) < 0 ||
-+            !write_at(nand->changes_fd, magic, sizeof(magic), 0)) {
++    if (buffer_is_zero(header, sizeof(header))) {
++        if (!create_changes(nand)) {
 +            error_setg_errno(errp, errno, "could not write the NAND changes to %s", changes_path);
 +            return false;
 +        }
-+    }
-+    if (!load_changes(nand, st.st_size)) {
++    } else if (memcmp(header, magic, sizeof(magic)) || st.st_size < SLOTS_OFFSET ||
++               !load_changes(nand, st.st_size)) {
 +        error_setg(errp, "the NAND changes in %s are damaged", changes_path);
 +        return false;
 +    }
@@ -850,9 +1008,10 @@ index 0000000..3c9ff9f
 +            memcpy(data, block->other[i], NAND_BYTES_PER_PAGE);
 +            ok = true;
 +        } else {
-+            uint32_t slot = nand->saved[ldl_le_p(meta + META_LOGICAL_PAGE)] - 1;
++            uint8_t unused[NAND_BYTES_PER_META];
 +
-+            ok = read_at(nand->changes_fd, data, NAND_BYTES_PER_PAGE, slot_offset(slot));
++            read_logical(nand, ldl_le_p(meta + META_LOGICAL_PAGE), data, unused);
++            ok = true;
 +        }
 +    }
 +    if (!ok) {
@@ -879,7 +1038,7 @@ index 0000000..3c9ff9f
 +    }
 +
 +    if ((meta[META_TYPE] == TYPE_DATA || meta[META_TYPE] == TYPE_DATA_LAST) &&
-+        lpage < NUM_PAGES) {
++        lpage < NUM_LOGICAL_PAGES) {
 +        if (!save_page(nand, lpage, data)) {
 +            return false;
 +        }

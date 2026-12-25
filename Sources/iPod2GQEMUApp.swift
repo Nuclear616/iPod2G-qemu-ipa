@@ -629,7 +629,7 @@ struct QEMUFilesPage: View {
                 VStack(alignment: .leading, spacing: 8) {
                     panelTitle("ON-DEVICE STORAGE", icon: "internaldrive.fill")
                     infoRow("Available space", fileStore.availableStorage)
-                    infoRow("N72AP raw NAND", "8 GiB • about 7 GB usable")
+                    infoRow("N72AP raw NAND", "7.9 GB • grows as it fills up")
                     Text("Imported images are copied into the app. What the iPod saves is stored next to its NAND image, which itself stays unchanged.")
                         .font(.system(size: 10)).foregroundStyle(.white.opacity(0.45))
                 }.padding(16).background(ClassicPanel())

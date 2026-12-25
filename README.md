@@ -25,6 +25,8 @@ While the guest runs, the app shows its 320×480 screen with touch, a Home butto
 
 ## Storage
 
+The iPod has 7.9 GB, of which about 7.4 GB are free. The file system in the usual images is only 500 MB in size, so it grows to that size at the first boot. This does not take up space on the host until the guest uses it.
+
 What the guest saves goes to `changes.bin` in the folder of the NAND image and is there again after a restart, even if iOS killed the app. As on a real device, the guest writes its files out about every 30 seconds, so the latest changes can be missing then. The image itself is never modified. **Settings → Erase the iPod’s changes** deletes that file.
 
 `engine/patches/0010-ipod-touch-keep-nand-changes.patch` does this, and explains why it saves logical pages instead of the contents of the flash chips.
