@@ -40,7 +40,7 @@ The app does not contain firmware. **Download the files** gets the three images 
 
 **Settings → Install Cydia** is on by default, and puts Cydia 1.1.27 and what it needs on the iPod the next time that it starts. Opened for the first time, Cydia prepares the file system for a minute and closes; it is ready after that. Unsigned programs run, since the images already turn off the signature checks of the kernel.
 
-`guest/make-cydia.py` packs this when the app gets built, from Saurik's own packages with the hashes in `guest/cydia-packages.txt`. It changes one instruction of Cydia, which otherwise quits at once on iPhone OS 2, and has Cydia stay at this version, the last one that runs on this processor.
+`guest/make-cydia.py` packs this when the app gets built, from Saurik's own packages with the hashes in `guest/cydia-packages.txt`. It changes two places in Cydia, which otherwise quits at once on iPhone OS 2 and after the emulator was closed at a bad time, and has Cydia stay at this version, the last one that runs on this processor.
 
 ## Internet
 

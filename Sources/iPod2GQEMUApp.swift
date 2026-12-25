@@ -132,13 +132,14 @@ final class QEMUFileStore: ObservableObject {
         }
 
         // The engine unpacks each of these only once.
-        let install = (installsCydia ? [services, cydia] : [services]).map(\.path).joined(separator: ":")
-        let paths = [
+        let install = installsCydia ? "\(services.path):\(cydia.path)" : services.path
+        let arguments: [String] = [
             bootrom.path, nand.path, nor.path, nand.appendingPathComponent(Self.changesName).path,
             storageDirectory.appendingPathComponent(Self.logName).path, install, roots.path,
             // Not with the images, as it holds a private key.
             support.appendingPathComponent("authority.key").path
-        ].map { UnsafePointer(strdup($0)) }
+        ]
+        let paths: [UnsafePointer<CChar>?] = arguments.map { UnsafePointer(strdup($0)) }
         defer { paths.forEach { free(UnsafeMutablePointer(mutating: $0)) } }
         var message = [CChar](repeating: 0, count: 512)
         guard qemu_ios_start(

@@ -11,7 +11,8 @@ them to dpkg as installed, so that Cydia can update them.
 None of their scripts can run here. The two that matter do when the iPod starts, as
 Cydia then installs what is in its AutoInstall folder.
 
-Cydia is changed in one place, without which it cannot start on iPhone OS 2.
+Cydia is changed in two places, without which it does not start on iPhone OS 2, and not
+after the emulator was closed at a bad time.
 """
 import hashlib
 import io
@@ -31,13 +32,24 @@ INSTALL_AGAIN = ("cydia", "uikittools")
 # its script to replace with the actual ones
 WITHOUT_FILES = ("firmware-sbin",)
 
-# Cydia passes -1 to uregex_matches() for the start of the text. The ICU library of
-# iPhone OS 2 does not know that yet, and Cydia then quits. 0 has the same meaning.
 CYDIA_BINARY = "Applications/Cydia.app/Cydia"
 CYDIA_START = 0x4000   # address of the first byte in the file
-CYDIA_ADDRESS = 0x17258
-CYDIA_OLD = bytes.fromhex("0010e0e3")   # mvn r1, #0
-CYDIA_NEW = bytes.fromhex("0010a0e3")   # mov r1, #0
+CYDIA_CHANGES = [
+    # It passes -1 to uregex_matches() for the start of the text. The ICU library of
+    # iPhone OS 2 does not know that yet, and Cydia then quits. 0 has the same meaning.
+    (0x17258,
+     "0010e0e3",             # mvn r1, #0
+     "0010a0e3"),            # mov r1, #0
+    # It quits if its metadata.cb0 is too short. The file starts as a hole, for which the
+    # iPod keeps the actual size to itself for minutes, and the emulator can be gone by
+    # then. So instead, do the same as for an empty file.
+    (0x5b7f8,
+     "44019fe500009fe7004090e57c2300eb44619fe5",
+     "000094e5"              # ldr r0, [r4]
+     "0010a0e3" "0020a0e3"   # mov r1, #0; mov r2, #0
+     "b82300eb"              # bl _ftruncate
+     "b5ffffea"),            # b 0x5b6e4
+]
 # Later versions would undo the change
 PREFERENCES = b"Package: cydia\nPin: version 1.1.27\nPin-Priority: 1001\n"
 
@@ -55,13 +67,8 @@ def archive_members(data):
 
 
 def patch_cydia(program):
-    """Changes the instruction, and the hash of its page in the signature."""
+    """Makes the changes, and corrects the hashes of these pages in the signature."""
     program = bytearray(program)
-    offset = CYDIA_ADDRESS - CYDIA_START
-    if program[offset:offset + 4] != CYDIA_OLD:
-        raise ValueError("this is a different Cydia")
-    program[offset:offset + 4] = CYDIA_NEW
-
     command = 28
     for _ in range(struct.unpack_from("<I", program, 16)[0]):
         kind, size, signature = struct.unpack_from("<III", program, command)
@@ -80,10 +87,15 @@ def patch_cydia(program):
     limit, hash_size, hash_type, _, page_shift = struct.unpack_from(">IBBBB", program, directory + 32)
     if (hash_size, hash_type) != (20, 1):
         raise ValueError("Cydia has an unknown signature")
-    page = offset >> page_shift
-    contents = program[page << page_shift:min((page + 1) << page_shift, limit)]
-    slot = directory + hashes + page * hash_size
-    program[slot:slot + hash_size] = hashlib.sha1(contents).digest()
+    for address, old, new in CYDIA_CHANGES:
+        offset, old, new = address - CYDIA_START, bytes.fromhex(old), bytes.fromhex(new)
+        if program[offset:offset + len(old)] != old:
+            raise ValueError("this is a different Cydia")
+        program[offset:offset + len(new)] = new
+        for page in range(offset >> page_shift, (offset + len(new) - 1 >> page_shift) + 1):
+            contents = program[page << page_shift:min((page + 1) << page_shift, limit)]
+            slot = directory + hashes + page * hash_size
+            program[slot:slot + hash_size] = hashlib.sha1(contents).digest()
     return bytes(program)
 
 
