@@ -1,0 +1,22 @@
+# Lock, wake up, unlock, then pause and resume the engine.
+lit 60 90
+wait 1
+tap 0.5 0.68
+wait 2
+press 1
+dark 10
+wait 3
+press 1
+lit 30 10
+shot lock
+drag 0.15 0.9 0.95 0.9 500
+wait 2
+shot unlocked
+pause 1
+wait 2
+tap 0.88 0.55
+wait 1
+pause 0
+wait 4
+shot resumed
+quit

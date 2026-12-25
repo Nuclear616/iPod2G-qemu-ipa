@@ -1,0 +1,61 @@
+diff --git a/hw/arm/ipod_touch_mipi_dsi.c b/hw/arm/ipod_touch_mipi_dsi.c
+index 9a37f66..b55891f 100644
+--- a/hw/arm/ipod_touch_mipi_dsi.c
++++ b/hw/arm/ipod_touch_mipi_dsi.c
+@@ -9,7 +9,14 @@ static uint64_t ipod_touch_mipi_dsi_read(void *opaque, hwaddr addr, unsigned siz
+     switch(addr)
+     {
+         case 0x0:
+-            return 0x103 | rDSIM_STATUS_TxReadyHsClk;
++            /*
++             * The high-speed clock is ready while it is requested. The guest
++             * waits for the bit to go away when it turns the panel off.
++             */
++            return 0x103 | (s->clkctrl_reg & rDSIM_CLKCTRL_TxRequestHsClk ?
++                            rDSIM_STATUS_TxReadyHsClk : 0);
++        case REG_CLKCTRL:
++            return s->clkctrl_reg;
+         case REG_INTSRC:
+             return rDSIM_INTSRC_RxDatDone;
+         case REG_RXFIFO:
+@@ -41,9 +48,9 @@ static void ipod_touch_mipi_dsi_write(void *opaque, hwaddr addr, uint64_t val, u
+         case REG_PKTHDR:
+             s->pkthdr_reg = val;
+             break;
+-	case 0x00000008:
+-	    if (val == 0)
+-		printf("turning off screen\n");
++        case REG_CLKCTRL:
++            s->clkctrl_reg = val;
++            break;
+         default:
+             break;
+     }
+diff --git a/include/hw/arm/ipod_touch_mipi_dsi.h b/include/hw/arm/ipod_touch_mipi_dsi.h
+index f35f359..47b1f35 100644
+--- a/include/hw/arm/ipod_touch_mipi_dsi.h
++++ b/include/hw/arm/ipod_touch_mipi_dsi.h
+@@ -11,6 +11,7 @@
+ #define TYPE_IPOD_TOUCH_MIPI_DSI                "ipodtouch.mipidsi"
+ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchMIPIDSIState, IPOD_TOUCH_MIPI_DSI)
+ 
++#define REG_CLKCTRL  0x08
+ #define REG_INTSRC   0x2C
+ #define REG_PKTHDR   0x34
+ #define REG_RXFIFO   0x3C
+@@ -19,6 +20,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchMIPIDSIState, IPOD_TOUCH_MIPI_DSI)
+ #define DSIM_RSP_LONG_READ 0x1A
+ #define rDSIM_FIFOCTRL_EmptyHSfr 0x400000
+ #define rDSIM_STATUS_TxReadyHsClk 0x400
++#define rDSIM_CLKCTRL_TxRequestHsClk 0x80000000
+ #define rDSIM_INTSRC_RxDatDone    0x00040000
+ 
+ typedef struct IPodTouchMIPIDSIState
+@@ -26,6 +28,7 @@ typedef struct IPodTouchMIPIDSIState
+     SysBusDevice parent_obj;
+     MemoryRegion iomem;
+     qemu_irq irq;
++    uint32_t clkctrl_reg;
+     uint32_t pkthdr_reg;
+     bool return_panel_id;
+ } IPodTouchMIPIDSIState;

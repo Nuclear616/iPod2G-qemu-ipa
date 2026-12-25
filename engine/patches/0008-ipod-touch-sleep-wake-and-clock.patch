@@ -1,0 +1,325 @@
+diff --git a/hw/arm/ipod_touch_2g.c b/hw/arm/ipod_touch_2g.c
+index 811d8f6..51f9c99 100644
+--- a/hw/arm/ipod_touch_2g.c
++++ b/hw/arm/ipod_touch_2g.c
+@@ -27,6 +27,25 @@
+                        - offsetof(ARMCPU, env)                                     \
+     }
+ 
++/*
++ * The software reset register of the H.264 decoder. The bits that the guest
++ * sets clear themselves when the reset is done, which it waits for on wake-up.
++ */
++static uint64_t h264_reset_read(void *opaque, hwaddr addr, unsigned size)
++{
++    return 0;
++}
++
++static void h264_reset_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
++{
++}
++
++static const MemoryRegionOps h264_reset_ops = {
++    .read = h264_reset_read,
++    .write = h264_reset_write,
++    .endianness = DEVICE_NATIVE_ENDIAN,
++};
++
+ static void allocate_ram(MemoryRegion *top, const char *name, uint32_t addr, uint32_t size)
+ {
+     MemoryRegion *sec = g_new(MemoryRegion, 1);
+@@ -93,6 +112,9 @@ static void ipod_touch_memory_setup(MachineState *machine, MemoryRegion *sysmem,
+     allocate_ram(sysmem, "edgeic", EDGEIC_MEM_BASE, 0x1000);
+     allocate_ram(sysmem, "swi", SWI_MEM_BASE, 0x1000);
+     allocate_ram(sysmem, "h264", H264_MEM_BASE, 0x4000);
++    MemoryRegion *h264_reset = g_new(MemoryRegion, 1);
++    memory_region_init_io(h264_reset, NULL, &h264_reset_ops, NULL, "h264.reset", 4);
++    memory_region_add_subregion_overlap(sysmem, H264_MEM_BASE + H264_SWRESET, h264_reset, 1);
+ 
+     // load the bootrom (vrom)
+     uint8_t *file_data = NULL;
+@@ -181,6 +203,27 @@ static uint32_t s5l8720_usb_hwcfg[] = {
+     0x01f08024
+ };
+ 
++static void ipod_touch_do_resume(CPUState *cs, run_on_cpu_data data)
++{
++    cpu_reset(cs);
++    cpu_set_pc(cs, INSECURE_RAM_MEM_BASE);
++}
++
++/*
++ * When the guest has been idle for a while, it saves its state to the RAM and
++ * tells the PMU to cut the power. The real device then wakes up through the
++ * boot loaders, which find the RAM intact and jump to the reset vector that
++ * the kernel left at its start. Skip the boot loaders and go there directly.
++ */
++static void ipod_touch_wakeup(void)
++{
++    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(qdev_get_machine());
++
++    if (pcf50633_wakeup(nms->pmu_state)) {
++        async_run_on_cpu(CPU(nms->cpu), ipod_touch_do_resume, RUN_ON_CPU_NULL);
++    }
++}
++
+ static void ipod_touch_key_event(void *opaque, int keycode)
+ {
+     bool do_irq = false;
+@@ -238,6 +281,10 @@ static void ipod_touch_key_event(void *opaque, int keycode)
+     }
+     else return;
+     
++    if (keycode == KEY_P_DOWN || keycode == KEY_H_DOWN) {
++        ipod_touch_wakeup();
++    }
++
+     s->sysic->gpio_int_status[gpio_group] |= (1 << gpio_selector);
+     qemu_irq_raise(s->sysic->gpio_irqs[gpio_group]);
+ }
+@@ -321,6 +368,9 @@ static void ipod_touch_machine_init(MachineState *machine)
+     nms->gpio_state = gpio_state;
+     memory_region_add_subregion(sysmem, GPIO_MEM_BASE, &gpio_state->iomem);
+ 
++    // the video decoder: only its registers have to exist, the guest resets it when it wakes up
++    create_unimplemented_device("mpvd", MPVD_MEM_BASE, 0x100000);
++
+     // init SDIO
+     dev = qdev_new("ipodtouch.sdio");
+     IPodTouchSDIOState *sdio_state = IPOD_TOUCH_SDIO(dev);
+@@ -439,6 +489,7 @@ static void ipod_touch_machine_init(MachineState *machine)
+ 
+     // init the PMU
+     I2CSlave * pmu = i2c_slave_create_simple(i2c_state->bus, "pcf50633", 0x73);
++    nms->pmu_state = PCF50633(pmu);
+ 
+     // init the accelerometer
+     I2CSlave *accelerometer = i2c_slave_create_simple(i2c_state->bus, "lis302dl", 0x1D);
+diff --git a/hw/arm/ipod_touch_pcf50633_pmu.c b/hw/arm/ipod_touch_pcf50633_pmu.c
+index 3a83f27..a2a9337 100644
+--- a/hw/arm/ipod_touch_pcf50633_pmu.c
++++ b/hw/arm/ipod_touch_pcf50633_pmu.c
+@@ -4,68 +4,39 @@
+ static int pcf50633_event(I2CSlave *i2c, enum i2c_event event)
+ {
+     Pcf50633State *s = PCF50633(i2c);
+-    // printf("%s Event %d\n", __func__, s->cmd);
+-
+-    if (event == I2C_START_SEND)
+-    {
+-        // printf("%s start send %d\n", __func__, s->cmd);
+-    }
+-    else if (event == I2C_FINISH)
+-    {
+-	s->ready = 1;
+-	// printf("%s end send %d\n", __func__, s->cmd);
++    if (event == I2C_START_SEND) {
++        /* The first byte of every write selects a register. */
++        s->ready = 1;
+     }
+ 
+     return 0;
+ }
+ 
+-static int int_to_bcd(int value) {
+-    int shift = 0;
+-    int res = 0;
+-    while (value > 0) {
+-      res |= (value % 10) << (shift++ << 2);
+-      value /= 10;
+-   }
+-   return res;
++/*
++ * The guest's clock is the sum of two little-endian 32-bit values: a counter
++ * that ticks every second and an offset that the guest may set.
++ */
++static uint8_t rtc_counter_byte(unsigned index)
++{
++    uint32_t counter = time(NULL) - ((uint32_t)PMU_RTC_OFFSET_MSB << 24);
++
++    return counter >> (8 * index);
+ }
+ 
+ static uint8_t pcf50633_recv(I2CSlave *i2c)
+ {
+     Pcf50633State *s = PCF50633(i2c);
+-    printf("Reading PMU register %d\n", s->cmd);
+-
+-    time_t t = time(NULL);
+-    struct tm tm = *localtime(&t);
+-
+     int res = 0;
+ 
+-    switch(s->cmd) {
++    switch (s->curreg) {
+         case PMU_MBCS1:
+             res = 1; // battery power source
+             break;
+         case PMU_ADCC1:
+             res = 3; // battery charge voltage
+             break;
+-        case PMU_RTCSC:  // seconds
+-            res = int_to_bcd(tm.tm_sec);
+-            break;
+-        case PMU_RTCMN:  // minutes
+-            res = int_to_bcd(tm.tm_min);
+-            break;
+-        case PMU_RTCHR:  // hours
+-            res = int_to_bcd(tm.tm_hour);
+-            break;
+-        case PMU_RTCDT:  // days
+-            res = int_to_bcd(tm.tm_mday);
+-            break;
+-        case PMU_RTCMT:  // month
+-            res = int_to_bcd(tm.tm_mon + 1);
+-            break;
+-        case PMU_RTCYR:  // year
+-            res = int_to_bcd(tm.tm_year - 100); // the year counts from 1900
+-            break;
+-        case 0x67:
+-            res = 1; // whether we should enable debug UARTS
++        case PMU_RTC_COUNTER ... PMU_RTC_COUNTER + 3:
++            res = rtc_counter_byte(s->curreg - PMU_RTC_COUNTER);
+             break;
+         case 0x69:
+             res = 0; // boot count error/panic
+@@ -74,38 +45,52 @@ static uint8_t pcf50633_recv(I2CSlave *i2c)
+             res = 0; // unknown register
+             break;
+         default:
+-            res = 0;
++            res = s->regs[s->curreg];
+     }
+ 
+-    s->cmd += 1;
++    s->curreg = (s->curreg + 1) & 0xff;
+     return res;
+ }
+ 
+ static int pcf50633_send(I2CSlave *i2c, uint8_t data)
+ {
+     Pcf50633State *s = PCF50633(i2c);
+-    if (s->ready)
+-    {
++    if (s->ready) {
+         s->curreg = data;
+-	s->ready = 0;
+-    }
+-    else
+-    {
+-        s->cmd = data;
++        s->ready = 0;
++        return 0;
+     }
+ 
+-    printf("Writing PMU register cmd %d reg %d\n", s->cmd, s->curreg);
+-    switch(s->curreg) {
++    s->regs[s->curreg] = data;
++    switch (s->curreg) {
+         case PMU_DSBL1:
+-            lcd_changebrightness(s->cmd);
+-	    break;
++            lcd_changebrightness(data);
++            break;
++        case PMU_POWERCTRL:
++            /* the machine wakes up the guest, see ipod_touch_wakeup() */
++            s->hibernating = data & PMU_POWERCTRL_HIBERNATE;
++            break;
+     }
++    s->curreg = (s->curreg + 1) & 0xff;
+     return 0;
+ }
+ 
++bool pcf50633_wakeup(Pcf50633State *s)
++{
++    bool was_hibernating = s->hibernating;
++
++    /* these bits do not survive the power cycle */
++    s->regs[PMU_POWERCTRL] &= ~PMU_POWERCTRL_POWER_BITS;
++    s->hibernating = false;
++    return was_hibernating;
++}
++
+ static void pcf50633_init(Object *obj)
+ {
++    Pcf50633State *s = PCF50633(obj);
+ 
++    /* Also tells the boot loaders to enable the debug UARTs. */
++    s->regs[PMU_RTC_OFFSET + 3] = PMU_RTC_OFFSET_MSB;
+ }
+ 
+ static void pcf50633_class_init(ObjectClass *klass, void *data)
+diff --git a/include/hw/arm/ipod_touch_2g.h b/include/hw/arm/ipod_touch_2g.h
+index f0ae575..1546992 100644
+--- a/include/hw/arm/ipod_touch_2g.h
++++ b/include/hw/arm/ipod_touch_2g.h
+@@ -22,6 +22,7 @@
+ #include "hw/arm/ipod_touch_pke.h"
+ #include "hw/arm/ipod_touch_unknown1.h"
+ #include "hw/arm/ipod_touch_lcd.h"
++#include "hw/arm/ipod_touch_pcf50633_pmu.h"
+ #include "hw/arm/ipod_touch_mipi_dsi.h"
+ #include "hw/arm/ipod_touch_fmss.h"
+ #include "hw/arm/ipod_touch_mbx.h"
+@@ -104,10 +105,12 @@ const int S5L8900_GPIO_IRQS[5] = { S5L8900_GPIO_G0_IRQ, S5L8900_GPIO_G1_IRQ, S5L
+ #define VIC1_MEM_BASE         0x38E01000
+ #define EDGEIC_MEM_BASE       0x38E02000
+ #define H264_MEM_BASE         0x38F00000
++#define H264_SWRESET          0x1004
+ #define SCALER_CSC_MEM_BASE   0x39000000
+ #define TVOUT_MIXER2_MEM_BASE 0x39100000
+ #define TVOUT_MIXER1_MEM_BASE 0x39200000
+ #define TVOUT_SDO_MEM_BASE    0x39300000
++#define MPVD_MEM_BASE         0x39600000
+ #define SYSIC_MEM_BASE        0x39700000
+ #define DMAC1_1_MEM_BASE      0x39900000
+ #define MBX1_MEM_BASE         0x3B000000
+@@ -161,6 +164,7 @@ typedef struct {
+ 	IPodTouchPKEState *pke_state;
+ 	IPodTouchI2CState *i2c0_state;
+ 	IPodTouchI2CState *i2c1_state;
++	Pcf50633State *pmu_state;
+ 	IPodTouchLCDState *lcd_state;
+ 	IPodTouchMIPIDSIState *mipi_dsi_state;
+ 	IPodTouchFMSSState *fmss_state;
+diff --git a/include/hw/arm/ipod_touch_pcf50633_pmu.h b/include/hw/arm/ipod_touch_pcf50633_pmu.h
+index ff93607..f9f42ab 100644
+--- a/include/hw/arm/ipod_touch_pcf50633_pmu.h
++++ b/include/hw/arm/ipod_touch_pcf50633_pmu.h
+@@ -12,24 +12,27 @@
+ #define TYPE_PCF50633                 "pcf50633"
+ OBJECT_DECLARE_SIMPLE_TYPE(Pcf50633State, PCF50633)
+ 
+-#define PMU_DSBL1 0x30	
++#define PMU_DSBL1 0x30
++#define PMU_POWERCTRL 0x0A
++#define PMU_POWERCTRL_HIBERNATE 0x02
++#define PMU_POWERCTRL_POWER_BITS 0x0A
+ #define PMU_MBCS1 0x4B
+ #define PMU_ADCC1 0x57
+ 
+ // RTC registers
+-#define PMU_RTCSC 0x59
+-#define PMU_RTCMN 0x5A
+-#define PMU_RTCHR 0x5B
+-#define PMU_RTCWD 0x5C
+-#define PMU_RTCDT 0x5D
+-#define PMU_RTCMT 0x5E
+-#define PMU_RTCYR 0x5F
++#define PMU_RTC_COUNTER 0x5C
++#define PMU_RTC_OFFSET  0x64
++#define PMU_RTC_OFFSET_MSB 0x01
+ 
+ typedef struct Pcf50633State {
+ 	I2CSlave i2c;
+-	uint32_t cmd;
+ 	uint32_t ready;
+ 	uint32_t curreg;
++	uint8_t regs[256];
++	bool hibernating;
+ } Pcf50633State;
+ 
++/* Returns whether the guest was hibernating, i.e. has to be resumed. */
++bool pcf50633_wakeup(Pcf50633State *s);
++
+ #endif

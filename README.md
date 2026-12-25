@@ -17,6 +17,12 @@ The app includes a StikJIT-compatible split-WX allocator path. On iOS 26 and lat
 
 The QEMU cache is prepared before the universal script detaches. If the fork has not attached its debugger or does not run the universal script, the app cannot safely execute translated code. This project uses the SideStore fork for JIT acquisition; it does not embed a StikJIT helper or framework.
 
+## Display and input
+
+While the guest runs, the app shows its 320×480 screen with touch, a Home button, and power, volume and pause controls. Locking, unlocking and waking up from the guest's own sleep work, and the guest clock follows the host.
+
+`engine/ios-bridge.c` connects QEMU to `Sources/QEMUDisplayView.swift`, and `engine/patches` holds the changes to QEMU itself. `engine/test/run-headless.sh` boots your firmware on Linux through the same bridge, plays a script from `engine/test/scenarios` and saves screenshots.
+
 ## Build workflow
 
 The **Build IPA with iOS QEMU Runtime** workflow compiles the QEMU ARM runtime and its iOS dependencies, links them into the app, packages an unsigned IPA, and uploads the runtime archive as a build artifact.
@@ -24,7 +30,7 @@ The **Build IPA with iOS QEMU Runtime** workflow compiles the QEMU ARM runtime a
 ## Current limitations
 
 - A physical-device test is still needed to confirm iOS 27 StikJIT integration and boot the supplied iPhone OS 2.1.1 images.
-- Guest display and touch input are not connected yet; the QEMU launch currently uses a headless display.
+- Guest changes do not survive a restart: QEMU reads the NAND image but does not write to it yet.
 - Host-backed guest Wi-Fi, jailbreak behavior, and current Cydia certificate behavior are not implemented or verified.
 - The NAND target is 8 GiB raw capacity; usable guest space is lower after firmware and reserved blocks.
 

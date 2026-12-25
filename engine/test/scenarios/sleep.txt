@@ -1,0 +1,29 @@
+# The guest suspends completely about 15 seconds after the display turns off.
+# Do that twice, waking up with the Home and the power button.
+lit 60 90
+wait 1
+tap 0.5 0.68
+wait 2
+press 1
+dark 10
+wait 20
+press 0
+lit 30 10
+shot woken-home
+drag 0.15 0.9 0.95 0.9 500
+wait 2
+shot unlocked
+press 0
+wait 2
+press 1
+dark 10
+wait 20
+press 1
+lit 30 10
+shot woken-power
+drag 0.15 0.9 0.95 0.9 500
+wait 2
+tap 0.88 0.55
+wait 4
+shot settings
+quit

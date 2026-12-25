@@ -6,6 +6,10 @@
  *
  * The script holds one command per line:
  *   wait <seconds>            sleep in host time
+ *   lit <percent> <seconds>   wait until at least <percent> of the pixels are
+ *                             not black for a second
+ *   dark <seconds>            wait until the screen is black
+ *                             (both fail the run after <seconds>)
  *   shot <name>               write the current frame to <name>.ppm
  *   touch <x> <y> <0|1>       send one touch event (panel fractions)
  *   tap <x> <y>               press and release
@@ -41,15 +45,56 @@ static double elapsed(void)
            (now.tv_nsec - started.tv_nsec) / 1e9;
 }
 
+static unsigned char pixels[2048 * 2048 * 4];
+static int failures;
+
+/* Share of pixels that are not black, in percent, or -1 without a frame. */
+static double lit_percent(qemu_ios_frame_info *info)
+{
+    long lit = 0;
+
+    if (!qemu_ios_display_copy(pixels, sizeof(pixels), info)) {
+        return -1;
+    }
+    for (int i = 0; i < info->width * info->height; i++) {
+        unsigned char *p = pixels + i * 4;
+        lit += p[0] || p[1] || p[2];
+    }
+    return 100.0 * lit / (info->width * info->height);
+}
+
+static void await_screen(bool lit, double percent, double timeout)
+{
+    double deadline = elapsed() + timeout, lit_since = elapsed();
+    qemu_ios_frame_info info = { 0 };
+    double now = -1;
+
+    while (elapsed() < deadline) {
+        now = lit_percent(&info);
+        if (now < percent) {
+            lit_since = elapsed();
+        }
+        if (lit ? elapsed() - lit_since > 1.0
+                : now >= 0 && now < 0.5) {
+            fprintf(stderr, "[%6.1fs] screen is %s (%.1f%% lit)\n", elapsed(),
+                    lit ? "lit" : "dark", now);
+            return;
+        }
+        usleep(100000);
+    }
+    failures++;
+    fprintf(stderr, "[%6.1fs] FAIL: screen is not %s after %.0fs (%.1f%% "
+            "lit)\n", elapsed(), lit ? "lit" : "dark", timeout, now);
+}
+
 static void shot(const char *name)
 {
-    static unsigned char pixels[2048 * 2048 * 4];
     qemu_ios_frame_info info;
     char path[1024];
-    long lit = 0;
+    double lit = lit_percent(&info);
     FILE *out;
 
-    if (!qemu_ios_display_copy(pixels, sizeof(pixels), &info)) {
+    if (lit < 0) {
         fprintf(stderr, "[%6.1fs] %s: no frame\n", elapsed(), name);
         return;
     }
@@ -63,13 +108,12 @@ static void shot(const char *name)
     for (int i = 0; i < info.width * info.height; i++) {
         unsigned char *p = pixels + i * 4;
         unsigned char rgb[3] = { p[2], p[1], p[0] };
-        lit += rgb[0] || rgb[1] || rgb[2];
         fwrite(rgb, 1, 3, out);
     }
     fclose(out);
     fprintf(stderr, "[%6.1fs] %s: %dx%d, frame %llu, %.1f%% lit\n", elapsed(),
             name, info.width, info.height, (unsigned long long)info.sequence,
-            100.0 * lit / (info.width * info.height));
+            lit);
 }
 
 static void *run_script(void *unused)
@@ -86,6 +130,10 @@ static void *run_script(void *unused)
     while (fgets(line, sizeof(line), script)) {
         if (sscanf(line, "wait %f", &seconds) == 1) {
             usleep(seconds * 1e6);
+        } else if (sscanf(line, "lit %f %f", &x0, &seconds) == 2) {
+            await_screen(true, x0, seconds);
+        } else if (sscanf(line, "dark %f", &seconds) == 1) {
+            await_screen(false, 0, seconds);
         } else if (sscanf(line, "shot %127s", name) == 1) {
             shot(name);
         } else if (sscanf(line, "touch %f %f %d", &x0, &y0, &a) == 3) {
@@ -147,5 +195,5 @@ int main(int argc, char **argv)
     pthread_join(thread, NULL);
     qemu_cleanup(status);
     fprintf(stderr, "[%6.1fs] clean exit, status %d\n", elapsed(), status);
-    return status;
+    return status ? status : failures != 0;
 }
