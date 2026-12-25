@@ -129,6 +129,9 @@ jobs:
           ls -l "$APP"
           test -s "$(dirname "$APP")/services-1.tar"
           test -s "$(dirname "$APP")/cacert.pem"
+          for key in CFBundleVersion CFBundleShortVersionString UIFileSharingEnabled UILaunchScreen; do
+            plutil -extract "$key" xml1 -o - "$(dirname "$APP")/Info.plist" > /dev/null || { echo "missing $key" >&2; exit 1; }
+          done
 
       - name: Package unsigned IPA
         run: |

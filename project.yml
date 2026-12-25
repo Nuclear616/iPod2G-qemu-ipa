@@ -12,6 +12,15 @@ targets:
       # Made by .github/workflows/build-ipa.yml
       - path: build/guest
         buildPhase: resources
+    # Adds to the generated one what has no build setting that works.
+    info:
+      path: build/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIFileSharingEnabled: true
+        # Without this, iOS shows the app in the size of an old iPhone.
+        UILaunchScreen: {}
     # Written by .github/scripts/build-ios-qemu-runtime.sh, which has to run
     # before xcodegen. It holds the link flags for the QEMU engine.
     configFiles:
@@ -22,10 +31,11 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.nuclear616.ipod2gqemu
         PRODUCT_NAME: iPod2GQEMU
         SWIFT_VERSION: "5.9"
+        MARKETING_VERSION: "0.2"
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/QEMURuntime.h
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_KEY_CFBundleDisplayName: iPod QEMU
-        INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         INFOPLIST_KEY_UIRequiresFullScreen: YES
         # iOS asks for this as soon as the guest uses a DNS server on the local network.
