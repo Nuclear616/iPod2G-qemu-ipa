@@ -112,7 +112,8 @@ static void *engine_thread(void *unused) {
     char *arguments[] = {
         "qemu-system-arm",
         "-M", machine_argument,
-        "-cpu", "max",
+        /* Not a newer one: programs from before 2009 split jumps in a way that those misread. */
+        "-cpu", "arm1176",
         "-m", "128M",
         "-accel", "tcg,split-wx=on,tb-size=64",
         /* Shares the connection of this device, as the Wi-Fi network "QEMU". */

@@ -25,7 +25,13 @@ final class QEMUFileStore: ObservableObject {
     /// QEMU can only be initialized once per process.
     @Published private(set) var needsRelaunch = false
     @Published private(set) var jitStatus = QEMU_IOS_JIT_NOT_ENABLED
+    @Published private(set) var isDownloading = false
+    /// Whether to put Cydia on the iPod the next time that it starts.
+    @Published var installsCydia = UserDefaults.standard.object(forKey: "installsCydia") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(installsCydia, forKey: "installsCydia") }
+    }
     private var stateTimer: Timer?
+    private var downloadTask: Task<Void, Never>?
 
     var jitAvailable: Bool { jitStatus == QEMU_IOS_JIT_READY }
 
@@ -84,8 +90,17 @@ final class QEMUFileStore: ObservableObject {
     /// Asks StikDebug to attach to this running app. An app cannot do that to
     /// itself, since a process stands still while a debugger attaches to it.
     func enableJIT() {
+        // The second one is what older versions of StikDebug respond to.
+        openEnableJIT(schemes: ["stikdebug", "stikjit"])
+    }
+
+    private func openEnableJIT(schemes: [String]) {
+        guard let scheme = schemes.first else {
+            status = "StikDebug is not installed. Install it, or enable JIT in SideStore."
+            return
+        }
         var link = URLComponents()
-        link.scheme = "stikjit"
+        link.scheme = scheme
         link.host = "enable-jit"
         link.queryItems = [
             URLQueryItem(name: "pid", value: String(ProcessInfo.processInfo.processIdentifier)),
@@ -94,9 +109,7 @@ final class QEMUFileStore: ObservableObject {
         ]
         guard let url = link.url else { return }
         UIApplication.shared.open(url) { [weak self] opened in
-            if !opened {
-                self?.status = "StikDebug is not installed. Install it, or enable JIT in SideStore."
-            }
+            if !opened { self?.openEnableJIT(schemes: Array(schemes.dropFirst())) }
         }
     }
 
@@ -105,11 +118,12 @@ final class QEMUFileStore: ObservableObject {
         guard jitAvailable else { return }
         let assets = Self.locateBootAssets(in: files)
         guard let bootrom = assets.bootrom, let nand = assets.nand, let nor = assets.nor else {
-            status = "Import the matching BootROM, NOR, and NAND images first."
+            status = "Download or import the BootROM, NOR, and NAND images first."
             return
         }
 
         guard let services = Bundle.main.url(forResource: "services-1", withExtension: "tar"),
+              let cydia = Bundle.main.url(forResource: "cydia-1", withExtension: "tar"),
               let roots = Bundle.main.url(forResource: "cacert", withExtension: "pem"),
               let support = try? FileManager.default.url(
                 for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) else {
@@ -117,12 +131,14 @@ final class QEMUFileStore: ObservableObject {
             return
         }
 
+        // The engine unpacks each of these only once.
+        let install = (installsCydia ? [services, cydia] : [services]).map(\.path).joined(separator: ":")
         let paths = [
-            bootrom, nand, nor, nand.appendingPathComponent(Self.changesName),
-            storageDirectory.appendingPathComponent(Self.logName), services, roots,
+            bootrom.path, nand.path, nor.path, nand.appendingPathComponent(Self.changesName).path,
+            storageDirectory.appendingPathComponent(Self.logName).path, install, roots.path,
             // Not with the images, as it holds a private key.
-            support.appendingPathComponent("authority.key")
-        ].map { UnsafePointer(strdup($0.path)) }
+            support.appendingPathComponent("authority.key").path
+        ].map { UnsafePointer(strdup($0)) }
         defer { paths.forEach { free(UnsafeMutablePointer(mutating: $0)) } }
         var message = [CChar](repeating: 0, count: 512)
         guard qemu_ios_start(
@@ -280,6 +296,69 @@ final class QEMUFileStore: ObservableObject {
                 self.refreshAvailableStorage()
             }
         }
+    }
+
+    /// Gets the images that are not here yet from the developer of the emulated iPod.
+    func downloadFiles() {
+        guard !isDownloading, importProgress == nil, !isRunning else { return }
+        isDownloading = true
+        importProgress = 0
+        status = "Preparing the download…"
+        // Unpacking takes a while, and locking the screen would interrupt it.
+        UIApplication.shared.isIdleTimerDisabled = true
+        let background = UIApplication.shared.beginBackgroundTask { [weak self] in self?.cancelDownload() }
+        let roots = files
+        let folder = storageDirectory
+
+        downloadTask = Task.detached(priority: .userInitiated) {
+            var message = "The iPod is ready to boot."
+            do {
+                let assets = Self.locateBootAssets(in: roots)
+                let missing = FirmwareFile.all.filter { file in
+                    switch file.kind {
+                    case .bootrom: return assets.bootrom == nil
+                    case .nor: return assets.nor == nil
+                    case .nand: return assets.nand == nil
+                    }
+                }
+                var required = missing.reduce(self.storageHeadroom) { $0 + $1.size }
+                if missing.contains(where: { $0.kind == .nand }) { required += FirmwareFile.unpackedNANDSize }
+                let free = try Self.freeSpace(at: folder, fileManager: .default)
+                guard free >= required else {
+                    throw StorageError.insufficientSpace(
+                        needed: ByteCountFormatter.string(fromByteCount: required, countStyle: .file),
+                        available: ByteCountFormatter.string(fromByteCount: free, countStyle: .file))
+                }
+                for file in missing {
+                    try await FirmwareInstaller.install(file, in: folder) { step, fraction in
+                        DispatchQueue.main.async {
+                            guard self.isDownloading else { return }
+                            if self.status != step { self.status = step }
+                            self.importProgress = fraction
+                        }
+                    }
+                }
+            } catch {
+                message = Task.isCancelled ? "The download was cancelled."
+                    : "Download failed: \(error.localizedDescription)"
+            }
+            let result = message
+            await MainActor.run {
+                self.isDownloading = false
+                self.downloadTask = nil
+                self.importProgress = nil
+                self.status = result
+                UIApplication.shared.isIdleTimerDisabled = false
+                self.reloadFiles()
+                self.refreshBootAssetStatus()
+                self.refreshAvailableStorage()
+                UIApplication.shared.endBackgroundTask(background)
+            }
+        }
+    }
+
+    func cancelDownload() {
+        downloadTask?.cancel()
     }
 
     func removeFile(at index: Int) {
@@ -577,10 +656,13 @@ struct BootQEMUPage: View {
                                     .foregroundStyle(item.found ? .green : .white.opacity(0.35))
                                 Text(item.name).foregroundStyle(.white.opacity(0.75))
                                 Spacer()
-                                Text(item.found ? "IMPORTED" : "NEEDED")
+                                Text(item.found ? "READY" : "NEEDED")
                                     .foregroundStyle(item.found ? .green : .white.opacity(0.4))
                             }
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        }
+                        if !fileStore.bootAssetStatus.allSatisfy(\.found) || fileStore.isDownloading {
+                            DownloadControls().padding(.vertical, 4)
                         }
                         Text("The universal JIT26 protocol prepares QEMU’s code cache as the guest starts.")
                             .font(.system(size: 10))
@@ -632,6 +714,37 @@ struct BootQEMUPage: View {
     }
 }
 
+/// Gets the files for the iPod, or shows how far that is.
+struct DownloadControls: View {
+    @EnvironmentObject private var fileStore: QEMUFileStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if fileStore.isDownloading {
+                let progress = fileStore.importProgress ?? 0
+                HStack {
+                    Text(fileStore.status).lineLimit(1)
+                    Spacer()
+                    Text("\(Int(progress * 100))%").monospacedDigit()
+                }
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.85))
+                ProgressView(value: progress).tint(Color(red: 0.40, green: 0.72, blue: 0.96))
+                Button("Cancel") { fileStore.cancelDownload() }
+                    .font(.system(size: 12, weight: .bold)).buttonStyle(.bordered).controlSize(.small)
+            } else {
+                Button { fileStore.downloadFiles() } label: {
+                    Label("Download the files", systemImage: "arrow.down.circle.fill")
+                        .font(.system(size: 14, weight: .semibold)).frame(maxWidth: .infinity).padding(.vertical, 5)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(fileStore.importProgress != nil)
+                Text("260 MB from the qemu-ios project on GitHub. Takes up 1.1 GB. Keep the app open.")
+                    .font(.system(size: 10)).foregroundStyle(.white.opacity(0.45))
+            }
+        }
+    }
+}
+
 struct QEMUFilesPage: View {
     @EnvironmentObject private var fileStore: QEMUFileStore
     @State private var showingImporter = false
@@ -662,7 +775,7 @@ struct QEMUFilesPage: View {
                             Image(systemName: "tray").font(.system(size: 34)).foregroundStyle(.white.opacity(0.3))
                             Text("Your QEMU image library is empty.")
                                 .font(.system(size: 13)).foregroundStyle(.white.opacity(0.6))
-                            Text("Import firmware, NAND/NOR, BootROM, or disk files here.")
+                            Text("Download the files for the iPod, or import your own.")
                                 .font(.system(size: 11)).foregroundStyle(.white.opacity(0.4)).multilineTextAlignment(.center)
                         }.frame(maxWidth: .infinity).padding(.vertical, 22)
                     } else {
@@ -684,7 +797,10 @@ struct QEMUFilesPage: View {
                             if index != fileStore.files.count - 1 { Divider().overlay(.white.opacity(0.08)) }
                         }
                     }
-                    if let progress = fileStore.importProgress {
+                    if fileStore.isDownloading || !fileStore.bootAssetStatus.allSatisfy(\.found) {
+                        DownloadControls()
+                    }
+                    if let progress = fileStore.importProgress, !fileStore.isDownloading {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text("IMPORT PROGRESS").font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(brass)
@@ -776,6 +892,15 @@ struct QEMUSettingsPage: View {
                     panelTitle("INTERNET", icon: "wifi")
                     settingsRow("Wi-Fi network", value: "QEMU")
                     Text("Choose this network in the iPod’s own Settings. It uses the connection of this device.")
+                        .font(.system(size: 10)).foregroundStyle(.white.opacity(0.45))
+                }.padding(16).background(ClassicPanel())
+
+                VStack(alignment: .leading, spacing: 13) {
+                    panelTitle("JAILBREAK", icon: "shippingbox.fill")
+                    Toggle(isOn: $fileStore.installsCydia) {
+                        Text("Install Cydia").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                    }
+                    Text("Is added the next time that the iPod starts. To remove it, turn this off and erase the iPod’s changes.")
                         .font(.system(size: 10)).foregroundStyle(.white.opacity(0.45))
                 }.padding(16).background(ClassicPanel())
 

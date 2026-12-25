@@ -5,16 +5,16 @@ An iOS app for experimenting with QEMU emulation of the iPod touch 2G (N72AP).
 
 ## Current status
 
-The iOS workflow builds and links an ARM system QEMU runtime into an unsigned IPA. It includes firmware-file importing, a threaded QEMU start/stop bridge, and a 64 MiB TCG translation cache.
+The iOS workflow builds and links an ARM system QEMU runtime into an unsigned IPA. It downloads or imports the firmware files, and has a threaded QEMU start/stop bridge, and a 64 MiB TCG translation cache.
 
-The app includes a StikJIT-compatible split-WX allocator path. On iOS 26 and later, QEMU prepares its executable translation region through StikJIT's universal breakpoint protocol. The app checks for SideStore's debugger attachment and a usable JIT mapping before enabling Boot. This code has not yet been validated on a physical iOS 27 device; a successful build alone does not prove firmware boot or JIT execution.
+The app includes a StikJIT-compatible split-WX allocator path. On iOS 26 and later, QEMU prepares its executable translation region through StikJIT's universal breakpoint protocol. The app checks for SideStore's debugger attachment and a usable JIT mapping before enabling Boot. The guest has been seen running to its home screen and into Safari on an iPhone; everything else has been tested with the headless Linux build.
 
 ## Using StikJIT
 
 1. Install the IPA in a way that preserves `get-task-allow`, for example with SideStore.
 2. Tap **Enable** on the Boot screen. This opens StikDebug, which has to be installed and set up, with the **universal** script. SideStore's own JIT option works too; select the universal script there on iOS 26+.
 3. Return to the app. The Boot screen should show JIT as ready.
-4. Import matching BootROM, NOR and NAND images for the iPod touch 2G before starting QEMU.
+4. Tap **Download the files**, or import matching BootROM, NOR and NAND images for the iPod touch 2G on the Files page.
 
 The QEMU cache is prepared before the universal script detaches. If no debugger is attached or does not run the universal script, the app cannot safely execute translated code. The app does not contain StikDebug itself: a process stands still while a debugger attaches to it, so an app cannot do this for itself.
 
@@ -32,6 +32,16 @@ What the guest saves goes to `changes.bin` in the folder of the NAND image and i
 
 `engine/patches/0010-ipod-touch-keep-nand-changes.patch` does this, and explains why it saves logical pages instead of the contents of the flash chips.
 
+## Firmware files
+
+The app does not contain firmware. **Download the files** gets the three images for iPhone OS 2.1.1 from the [release of the qemu-ios project](https://github.com/devos50/qemu-ios/releases/tag/n72ap_v1), checks their SHA-256 hashes, and unpacks the NAND image. That is a download of 260 MB, and 1.1 GB afterwards. Images that are already there are kept.
+
+## Cydia
+
+**Settings → Install Cydia** is on by default, and puts Cydia 1.1.27 and what it needs on the iPod the next time that it starts. Opened for the first time, Cydia prepares the file system for a minute and closes; it is ready after that. Unsigned programs run, since the images already turn off the signature checks of the kernel.
+
+`guest/make-cydia.py` packs this when the app gets built, from Saurik's own packages with the hashes in `guest/cydia-packages.txt`. It changes one instruction of Cydia, which otherwise quits at once on iPhone OS 2, and has Cydia stay at this version, the last one that runs on this processor.
+
 ## Internet
 
 The guest sees an open Wi-Fi network named **QEMU**, which shares the connection of the device through QEMU's user networking. Choose it once in the guest's Settings → Wi-Fi. The guest can open connections, but nothing can connect to it from outside.
@@ -48,9 +58,8 @@ The **Build IPA with iOS QEMU Runtime** workflow compiles the QEMU ARM runtime a
 
 ## Current limitations
 
-- A physical-device test is still needed to confirm iOS 27 StikJIT integration and boot the supplied iPhone OS 2.1.1 images.
-- Wi-Fi and storage have been tested with the headless Linux build, not on a device yet.
-- Jailbreaking and Cydia are not implemented.
+- Storage, secure connections and Cydia have been tested with the headless Linux build, not on a device yet.
+- Only iPhone OS 2.1.1 (5F138) starts.
 - The NAND target is 8 GiB raw capacity; usable guest space is lower after firmware and reserved blocks.
 
 Firmware and device dumps should be supplied by the user and handled in accordance with applicable law.

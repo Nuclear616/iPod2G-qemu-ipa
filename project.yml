@@ -31,8 +31,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.nuclear616.ipod2gqemu
         PRODUCT_NAME: iPod2GQEMU
         SWIFT_VERSION: "5.9"
-        MARKETING_VERSION: "0.2"
-        CURRENT_PROJECT_VERSION: "2"
+        MARKETING_VERSION: "0.3"
+        CURRENT_PROJECT_VERSION: "3"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/QEMURuntime.h
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_KEY_CFBundleDisplayName: iPod QEMU

@@ -10,11 +10,14 @@ them to dpkg as installed, so that Cydia can update them.
 
 None of their scripts can run here. The two that matter do when the iPod starts, as
 Cydia then installs what is in its AutoInstall folder.
+
+Cydia is changed in one place, without which it cannot start on iPhone OS 2.
 """
 import hashlib
 import io
 import lzma
 import os
+import struct
 import sys
 import tarfile
 import urllib.request
@@ -28,6 +31,16 @@ INSTALL_AGAIN = ("cydia", "uikittools")
 # its script to replace with the actual ones
 WITHOUT_FILES = ("firmware-sbin",)
 
+# Cydia passes -1 to uregex_matches() for the start of the text. The ICU library of
+# iPhone OS 2 does not know that yet, and Cydia then quits. 0 has the same meaning.
+CYDIA_BINARY = "Applications/Cydia.app/Cydia"
+CYDIA_START = 0x4000   # address of the first byte in the file
+CYDIA_ADDRESS = 0x17258
+CYDIA_OLD = bytes.fromhex("0010e0e3")   # mvn r1, #0
+CYDIA_NEW = bytes.fromhex("0010a0e3")   # mov r1, #0
+# Later versions would undo the change
+PREFERENCES = b"Package: cydia\nPin: version 1.1.27\nPin-Priority: 1001\n"
+
 
 def archive_members(data):
     """The files in an ar archive, which is what a package is."""
@@ -39,6 +52,57 @@ def archive_members(data):
         size = int(data[offset + 48:offset + 58])
         yield name, data[offset + 60:offset + 60 + size]
         offset += 60 + size + size % 2
+
+
+def patch_cydia(program):
+    """Changes the instruction, and the hash of its page in the signature."""
+    program = bytearray(program)
+    offset = CYDIA_ADDRESS - CYDIA_START
+    if program[offset:offset + 4] != CYDIA_OLD:
+        raise ValueError("this is a different Cydia")
+    program[offset:offset + 4] = CYDIA_NEW
+
+    command = 28
+    for _ in range(struct.unpack_from("<I", program, 16)[0]):
+        kind, size, signature = struct.unpack_from("<III", program, command)
+        if kind == 0x1d:   # LC_CODE_SIGNATURE
+            break
+        command += size
+    else:
+        raise ValueError("Cydia is not signed")
+    for i in range(struct.unpack_from(">I", program, signature + 8)[0]):
+        directory = signature + struct.unpack_from(">I", program, signature + 16 + i * 8)[0]
+        if struct.unpack_from(">I", program, directory)[0] == 0xfade0c02:
+            break
+    else:
+        raise ValueError("Cydia has an unknown signature")
+    hashes, = struct.unpack_from(">I", program, directory + 16)
+    limit, hash_size, hash_type, _, page_shift = struct.unpack_from(">IBBBB", program, directory + 32)
+    if (hash_size, hash_type) != (20, 1):
+        raise ValueError("Cydia has an unknown signature")
+    page = offset >> page_shift
+    contents = program[page << page_shift:min((page + 1) << page_shift, limit)]
+    slot = directory + hashes + page * hash_size
+    program[slot:slot + hash_size] = hashlib.sha1(contents).digest()
+    return bytes(program)
+
+
+def patch_package(data):
+    """The package of Cydia with the changed program."""
+    result = [data[:8]]
+    for name, contents in archive_members(data):
+        if name.startswith("data."):
+            if not name.endswith(".lzma"):
+                raise ValueError("this is a different Cydia")
+            tar = lzma.decompress(contents)
+            with tarfile.open(fileobj=io.BytesIO(tar)) as files:
+                member = next(m for m in files if clean(m.name) == CYDIA_BINARY)
+            start, end = member.offset_data, member.offset_data + member.size
+            contents = lzma.compress(tar[:start] + patch_cydia(tar[start:end]) + tar[end:],
+                                     format=lzma.FORMAT_ALONE)
+        result.append(f"{name:<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(contents):<10}`\n".encode())
+        result.append(contents + b"\n" * (len(contents) % 2))
+    return b"".join(result)
 
 
 def open_package(data):
@@ -105,6 +169,8 @@ def main(directory, output_path):
         packages = [line.split() for line in file if line.strip() and line[0] != "#"]
     for name, digest in packages:
         contents = fetch(directory, name, digest)
+        if os.path.basename(name).startswith("cydia_"):
+            contents = patch_package(contents)
         control, data = open_package(contents)
         about = {clean(m.name): (m, control.extractfile(m).read()) for m in control if m.isfile()}
         text = about["control"][1].decode().strip("\n")
@@ -137,6 +203,7 @@ def main(directory, output_path):
         status.append(entry)
     output.add_file(DATABASE + "status", ("\n\n".join(status) + "\n\n").encode())
     output.add_file(DATABASE + "available", b"")
+    output.add_file("etc/apt/preferences", PREFERENCES)
     output.tar.close()
 
 

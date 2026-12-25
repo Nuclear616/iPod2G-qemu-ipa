@@ -96,6 +96,7 @@ jobs:
           python -m pip install --upgrade certifi
           mkdir -p build/guest
           python guest/make-archive.py guest/services build/guest/services-1.tar
+          python guest/make-cydia.py build/cydia-packages build/guest/cydia-1.tar
           cp "$(python -c 'import certifi; print(certifi.where())')" build/guest/cacert.pem
 
       # project.yml takes the engine's link flags from the xcconfig file that
@@ -128,6 +129,7 @@ jobs:
           done
           ls -l "$APP"
           test -s "$(dirname "$APP")/services-1.tar"
+          test -s "$(dirname "$APP")/cydia-1.tar"
           test -s "$(dirname "$APP")/cacert.pem"
           for key in CFBundleVersion CFBundleShortVersionString UIFileSharingEnabled UILaunchScreen; do
             plutil -extract "$key" xml1 -o - "$(dirname "$APP")/Info.plist" > /dev/null || { echo "missing $key" >&2; exit 1; }

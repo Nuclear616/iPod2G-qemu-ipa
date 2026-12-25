@@ -145,10 +145,10 @@ index 74451f3..d9542db 100644
  static void ipod_touch_fmss_init(Object *obj)
 diff --git a/hw/arm/ipod_touch_hfs.c b/hw/arm/ipod_touch_hfs.c
 new file mode 100644
-index 0000000..1f94ead
+index 0000000..7bf9be4
 --- /dev/null
 +++ b/hw/arm/ipod_touch_hfs.c
-@@ -0,0 +1,1061 @@
+@@ -0,0 +1,1071 @@
 +/*
 + * Installs files on the file system of the iPod Touch while it is off
 + *
@@ -177,6 +177,7 @@ index 0000000..1f94ead
 +/* Where the partition table has the first block of the partition */
 +#define GPT_FIRST_ENTRY_PAGE 2
 +#define GPT_ENTRY_FIRST      32
++#define GPT_ENTRY_LAST       40
 +
 +/* Volume header */
 +#define VH_OFFSET            1024
@@ -260,6 +261,7 @@ index 0000000..1f94ead
 +typedef struct HFSVolume {
 +    IPodTouchNAND *nand;
 +    uint32_t start;
++    uint32_t end;              /* last page of the partition */
 +    uint32_t total_blocks;
 +    uint8_t first_block[BLOCK_SIZE];
 +    uint8_t *header;
@@ -637,6 +639,7 @@ index 0000000..1f94ead
 +        goto unknown;
 +    }
 +    v->start = ldl_le_p(page + GPT_ENTRY_FIRST);
++    v->end = ldl_le_p(page + GPT_ENTRY_LAST);
 +    v->total_blocks = 1;
 +    if (!read_block(v, 0, v->first_block)) {
 +        goto unknown;
@@ -894,7 +897,14 @@ index 0000000..1f94ead
 +            }
 +        }
 +    }
-+    if (write_block(v, v->total_blocks - 1, last)) {
++    /*
++     * The guest has its copy of the header at the end of the partition, which can be a
++     * few blocks longer than the volume. After an unclean shutdown it goes by that one,
++     * so with an outdated copy there it would return to the old catalog.
++     */
++    if (write_block(v, v->total_blocks - 1, last) &&
++        (v->end < v->start + v->total_blocks ||
++         ipod_touch_nand_write_logical(v->nand, v->end, last))) {
 +        return true;
 +    }
 +fail:

@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "NANDArchive.h"
 #include "QEMUBridge.h"
 
 #ifdef __cplusplus
@@ -42,7 +43,7 @@ typedef struct {
     /* The images are not modified. What the guest saves goes to this file. */
     const char *changes;
     const char *log;
-    /* Tar archive which is unpacked in the guest once. A new one needs a new name. */
+    /* Tar archives, separated by colons, to unpack in the guest once. New ones need new names. */
     const char *install;
     /* For secure connections: the roots to trust, and a private file which gets created. */
     const char *roots;
