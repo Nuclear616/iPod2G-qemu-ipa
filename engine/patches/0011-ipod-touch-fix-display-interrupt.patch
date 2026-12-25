@@ -1,0 +1,75 @@
+diff --git a/hw/arm/ipod_touch_lcd.c b/hw/arm/ipod_touch_lcd.c
+index fb5ac19..ec3dbba 100644
+--- a/hw/arm/ipod_touch_lcd.c
++++ b/hw/arm/ipod_touch_lcd.c
+@@ -5,6 +5,13 @@
+ 
+ int lcd_brightness = 255;
+ 
++#define LCD_IRQ_VSYNC 0x1
++
++static void update_irq(IPodTouchLCDState *s)
++{
++    qemu_set_irq(s->irq, (s->irq_status & s->irq_enable) != 0);
++}
++
+ static uint64_t ipod_touch_lcd_read(void *opaque, hwaddr addr, unsigned size)
+ {
+     // printf("%s: read from location 0x%08x\n", __func__, addr);
+@@ -16,8 +23,10 @@ static uint64_t ipod_touch_lcd_read(void *opaque, hwaddr addr, unsigned size)
+             return 2;
+         case 0x4:
+             return s->lcd_con;
++        case 0x8:
++            return s->irq_enable;
+         case 0xC:
+-            return 0x1; //s->unknown1;
++            return s->irq_status;
+         case 0x20:
+             return s->w1_display_depth_info;
+         case 0x24:
+@@ -46,10 +55,14 @@ static void ipod_touch_lcd_write(void *opaque, hwaddr addr, uint64_t val, unsign
+         case 0x4:
+             s->lcd_con = val;
+             break;
++        case 0x8:
++            s->irq_enable = val;
++            update_irq(s);
++            break;
+         case 0xC:
+-            s->render = val;
+-            qemu_irq_lower(s->irq);
+-	    // qemu_irq_raise(s->irq);
++            /* Acknowledges the interrupts whose bits are set, often all of them */
++            s->irq_status &= ~val;
++            update_irq(s);
+             break;
+         case 0x20:
+             s->w1_display_depth_info = val;
+@@ -176,10 +189,8 @@ static void refresh_timer_tick(void *opaque)
+ {
+     IPodTouchLCDState *s = (IPodTouchLCDState *)opaque;
+ 
+-    if (s->render == 0x1)
+-	qemu_irq_raise(s->irq);
+-    else if (s->render == 0xFF)
+-	qemu_irq_lower(s->irq);
++    s->irq_status |= LCD_IRQ_VSYNC;
++    update_irq(s);
+ 
+     timer_mod(s->refresh_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / 60);//LCD_REFRESH_RATE_FREQUENCY);
+ }
+diff --git a/include/hw/arm/ipod_touch_lcd.h b/include/hw/arm/ipod_touch_lcd.h
+index 518629b..06daae9 100644
+--- a/include/hw/arm/ipod_touch_lcd.h
++++ b/include/hw/arm/ipod_touch_lcd.h
+@@ -32,7 +32,8 @@ typedef struct IPodTouchLCDState
+     uint32_t w1_hspan;
+     uint32_t w1_display_depth_info;
+ 
+-    uint32_t render;
++    uint32_t irq_enable;
++    uint32_t irq_status;
+ 
+     QEMUTimer *refresh_timer;
+ } IPodTouchLCDState;
