@@ -1,0 +1,1884 @@
+[
+ {
+  "board": "m68ap",
+  "name": "iPhone",
+  "versions": [
+   {
+    "version": "1.0",
+    "build": "1A543a",
+    "status": "runs"
+   },
+   {
+    "version": "1.0.1",
+    "build": "1C25",
+    "status": "untested"
+   },
+   {
+    "version": "1.0.2",
+    "build": "1C28",
+    "status": "untested"
+   },
+   {
+    "version": "1.1.1",
+    "build": "3A109a",
+    "status": "untested"
+   },
+   {
+    "version": "1.1.2",
+    "build": "3B48b",
+    "status": "untested"
+   },
+   {
+    "version": "1.1.3",
+    "build": "4A93",
+    "status": "untested"
+   },
+   {
+    "version": "1.1.4",
+    "build": "4A102",
+    "status": "untested"
+   },
+   {
+    "version": "2.0",
+    "build": "5A345",
+    "status": "planned",
+    "prerelease": "gm 1"
+   },
+   {
+    "version": "2.0",
+    "build": "5A347",
+    "status": "planned"
+   },
+   {
+    "version": "2.0.1",
+    "build": "5B108",
+    "status": "planned"
+   },
+   {
+    "version": "2.1",
+    "build": "5F136",
+    "status": "planned"
+   },
+   {
+    "version": "2.2",
+    "build": "5G77",
+    "status": "planned"
+   },
+   {
+    "version": "2.2.1",
+    "build": "5H11",
+    "status": "planned"
+   },
+   {
+    "version": "3.0",
+    "build": "7A259g",
+    "status": "planned",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "3.0",
+    "build": "7A280f",
+    "status": "planned",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "3.0",
+    "build": "7A300g",
+    "status": "planned",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "3.0",
+    "build": "7A312g",
+    "status": "planned",
+    "prerelease": "beta 5"
+   },
+   {
+    "version": "3.0",
+    "build": "7A341",
+    "status": "planned"
+   },
+   {
+    "version": "3.0.1",
+    "build": "7A400",
+    "status": "planned"
+   },
+   {
+    "version": "3.1",
+    "build": "7C97d",
+    "status": "planned",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "3.1",
+    "build": "7C106c",
+    "status": "planned",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "3.1",
+    "build": "7C116a",
+    "status": "planned",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "3.1",
+    "build": "7C144",
+    "status": "planned"
+   },
+   {
+    "version": "3.1.2",
+    "build": "7D11",
+    "status": "planned"
+   },
+   {
+    "version": "3.1.3",
+    "build": "7E18",
+    "status": "planned"
+   }
+  ]
+ },
+ {
+  "board": "n88ap",
+  "name": "iPhone 3GS",
+  "versions": [
+   {
+    "version": "3.0",
+    "build": "7A341",
+    "status": "runs"
+   },
+   {
+    "version": "3.0.1",
+    "build": "7A400",
+    "status": "runs"
+   },
+   {
+    "version": "3.1",
+    "build": "7C97d",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "3.1",
+    "build": "7C106c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "3.1",
+    "build": "7C116a",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "3.1",
+    "build": "7C144",
+    "status": "runs"
+   },
+   {
+    "version": "3.1.2",
+    "build": "7D11",
+    "status": "runs"
+   },
+   {
+    "version": "3.1.3",
+    "build": "7E18",
+    "status": "runs"
+   },
+   {
+    "version": "4.0",
+    "build": "8A230m",
+    "status": "runs",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.0",
+    "build": "8A248c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.0",
+    "build": "8A260b",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.0",
+    "build": "8A274b",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "4.0",
+    "build": "8A293",
+    "status": "runs"
+   },
+   {
+    "version": "4.0.1",
+    "build": "8A306",
+    "status": "runs"
+   },
+   {
+    "version": "4.0.2",
+    "build": "8A400",
+    "status": "runs"
+   },
+   {
+    "version": "4.1",
+    "build": "8B5080c",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.1",
+    "build": "8B5091b",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.1",
+    "build": "8B5097d",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.1",
+    "build": "8B117",
+    "status": "runs"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5091e",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5101c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5115c",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.2",
+    "build": "8C134",
+    "status": "untested",
+    "prerelease": "gm 1"
+   },
+   {
+    "version": "4.2.1",
+    "build": "8C148",
+    "status": "untested"
+   },
+   {
+    "version": "4.2.1",
+    "build": "8C148a",
+    "status": "runs"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5148b",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5153d",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5166b",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.3",
+    "build": "8F190",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.1",
+    "build": "8G4",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.2",
+    "build": "8H7",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.3",
+    "build": "8J2",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.4",
+    "build": "8K2",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.5",
+    "build": "8L1",
+    "status": "runs"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5220p",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5248d",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5259f",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5274d",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5288d",
+    "status": "untested",
+    "prerelease": "beta 5"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5302b",
+    "status": "untested",
+    "prerelease": "beta 6"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5313e",
+    "status": "untested",
+    "prerelease": "beta 7"
+   },
+   {
+    "version": "5.0",
+    "build": "9A334",
+    "status": "runs"
+   },
+   {
+    "version": "5.0.1",
+    "build": "9A402",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "5.0.1",
+    "build": "9A404",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "5.0.1",
+    "build": "9A405",
+    "status": "runs"
+   },
+   {
+    "version": "5.1",
+    "build": "9B5117b",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "5.1",
+    "build": "9B5127c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "5.1",
+    "build": "9B5141a",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "5.1",
+    "build": "9B176",
+    "status": "runs"
+   },
+   {
+    "version": "5.1.1",
+    "build": "9B206",
+    "status": "runs"
+   },
+   {
+    "version": "6.0",
+    "build": "10A5316k",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "6.0",
+    "build": "10A5338d",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "6.0",
+    "build": "10A5355d",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "6.0",
+    "build": "10A5376e",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "6.0",
+    "build": "10A403",
+    "status": "runs"
+   },
+   {
+    "version": "6.0.1",
+    "build": "10A523",
+    "status": "runs"
+   },
+   {
+    "version": "6.1",
+    "build": "10B5095f",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "6.1",
+    "build": "10B5105c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "6.1",
+    "build": "10B5117b",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "6.1",
+    "build": "10B5126b",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "6.1",
+    "build": "10B141",
+    "status": "runs"
+   },
+   {
+    "version": "6.1.1",
+    "build": "10B311",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "6.1.2",
+    "build": "10B146",
+    "status": "runs"
+   },
+   {
+    "version": "6.1.3",
+    "build": "10B318",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "6.1.3",
+    "build": "10B329",
+    "status": "runs"
+   },
+   {
+    "version": "6.1.6",
+    "build": "10B500",
+    "status": "runs"
+   }
+  ]
+ },
+ {
+  "board": "n90ap",
+  "name": "iPhone 4",
+  "versions": [
+   {
+    "version": "4.0",
+    "build": "8A293",
+    "status": "runs"
+   },
+   {
+    "version": "4.0.1",
+    "build": "8A306",
+    "status": "untested"
+   },
+   {
+    "version": "4.0.2",
+    "build": "8A400",
+    "status": "untested"
+   },
+   {
+    "version": "4.1",
+    "build": "8B5080c",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.1",
+    "build": "8B5091b",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.1",
+    "build": "8B5097d",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.1",
+    "build": "8B117",
+    "status": "runs"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5091e",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5101c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5115c",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.2",
+    "build": "8C134",
+    "status": "untested",
+    "prerelease": "gm 1"
+   },
+   {
+    "version": "4.2.1",
+    "build": "8C148",
+    "status": "runs"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5148b",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5153d",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5166b",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.3",
+    "build": "8F190",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.1",
+    "build": "8G4",
+    "status": "untested"
+   },
+   {
+    "version": "4.3.2",
+    "build": "8H7",
+    "status": "untested"
+   },
+   {
+    "version": "4.3.3",
+    "build": "8J2",
+    "status": "untested"
+   },
+   {
+    "version": "4.3.4",
+    "build": "8K2",
+    "status": "untested"
+   },
+   {
+    "version": "4.3.5",
+    "build": "8L1",
+    "status": "runs"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5220p",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5248d",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5259f",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5274d",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5288d",
+    "status": "untested",
+    "prerelease": "beta 5"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5302b",
+    "status": "untested",
+    "prerelease": "beta 6"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5313e",
+    "status": "untested",
+    "prerelease": "beta 7"
+   },
+   {
+    "version": "5.0",
+    "build": "9A334",
+    "status": "runs"
+   },
+   {
+    "version": "5.0.1",
+    "build": "9A402",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "5.0.1",
+    "build": "9A404",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "5.0.1",
+    "build": "9A405",
+    "status": "runs"
+   },
+   {
+    "version": "5.1",
+    "build": "9B5117b",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "5.1",
+    "build": "9B5127c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "5.1",
+    "build": "9B5141a",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "5.1",
+    "build": "9B176",
+    "status": "runs"
+   },
+   {
+    "version": "5.1.1",
+    "build": "9B206",
+    "status": "runs"
+   },
+   {
+    "version": "5.1.1",
+    "build": "9B208",
+    "status": "runs"
+   },
+   {
+    "version": "6.0",
+    "build": "10A5316k",
+    "status": "runs",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "6.0",
+    "build": "10A5338d",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "6.0",
+    "build": "10A5355d",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "6.0",
+    "build": "10A5376e",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "6.0",
+    "build": "10A403",
+    "status": "runs"
+   },
+   {
+    "version": "6.0.1",
+    "build": "10A523",
+    "status": "runs"
+   },
+   {
+    "version": "6.1",
+    "build": "10B5095f",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "6.1",
+    "build": "10B5105c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "6.1",
+    "build": "10B5117b",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "6.1",
+    "build": "10B5126b",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "6.1",
+    "build": "10B144",
+    "status": "runs"
+   },
+   {
+    "version": "6.1.1",
+    "build": "10B311",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "6.1.2",
+    "build": "10B146",
+    "status": "runs"
+   },
+   {
+    "version": "6.1.3",
+    "build": "10B318",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "6.1.3",
+    "build": "10B329",
+    "status": "runs"
+   },
+   {
+    "version": "7.0",
+    "build": "11A4372q",
+    "status": "runs",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "7.0",
+    "build": "11A4400f",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "7.0",
+    "build": "11A4414e",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "7.0",
+    "build": "11A4435d",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "7.0",
+    "build": "11A4449a",
+    "status": "untested",
+    "prerelease": "beta 5"
+   },
+   {
+    "version": "7.0",
+    "build": "11A4449d",
+    "status": "untested",
+    "prerelease": "beta 6"
+   },
+   {
+    "version": "7.0",
+    "build": "11A465",
+    "status": "runs"
+   },
+   {
+    "version": "7.0.2",
+    "build": "11A501",
+    "status": "untested"
+   },
+   {
+    "version": "7.0.3",
+    "build": "11B511",
+    "status": "runs"
+   },
+   {
+    "version": "7.0.4",
+    "build": "11B554a",
+    "status": "untested"
+   },
+   {
+    "version": "7.0.6",
+    "build": "11B651",
+    "status": "runs"
+   },
+   {
+    "version": "7.1",
+    "build": "11D5115d",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "7.1",
+    "build": "11D5127c",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "7.1",
+    "build": "11D5134c",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "7.1",
+    "build": "11D5145e",
+    "status": "untested",
+    "prerelease": "beta 5"
+   },
+   {
+    "version": "7.1",
+    "build": "11D169",
+    "status": "runs"
+   },
+   {
+    "version": "7.1.1",
+    "build": "11D201",
+    "status": "runs"
+   },
+   {
+    "version": "7.1.2",
+    "build": "11D257",
+    "status": "runs"
+   }
+  ]
+ },
+ {
+  "board": "n42ap",
+  "name": "iPhone 5",
+  "versions": [
+   {
+    "version": "10.3.4",
+    "build": "14G61",
+    "status": "runs"
+   }
+  ]
+ },
+ {
+  "board": "n45ap",
+  "name": "iPod touch (1st generation)",
+  "versions": [
+   {
+    "version": "1.1",
+    "build": "3A101a",
+    "status": "runs"
+   },
+   {
+    "version": "1.1.1",
+    "build": "3A110a",
+    "status": "runs"
+   },
+   {
+    "version": "1.1.2",
+    "build": "3B48b",
+    "status": "untested"
+   },
+   {
+    "version": "1.1.3",
+    "build": "4A93",
+    "status": "runs"
+   },
+   {
+    "version": "1.1.4",
+    "build": "4A102",
+    "status": "runs"
+   },
+   {
+    "version": "1.1.5",
+    "build": "4B1",
+    "status": "runs"
+   },
+   {
+    "version": "2.0",
+    "build": "5A347",
+    "status": "planned"
+   },
+   {
+    "version": "2.0.1",
+    "build": "5B108",
+    "status": "planned"
+   },
+   {
+    "version": "2.1",
+    "build": "5F137",
+    "status": "planned"
+   },
+   {
+    "version": "2.2",
+    "build": "5G77",
+    "status": "planned"
+   },
+   {
+    "version": "2.2.1",
+    "build": "5H11",
+    "status": "planned"
+   },
+   {
+    "version": "3.0",
+    "build": "7A259g",
+    "status": "planned",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "3.0",
+    "build": "7A280f",
+    "status": "planned",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "3.0",
+    "build": "7A300g",
+    "status": "planned",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "3.0",
+    "build": "7A312g",
+    "status": "planned",
+    "prerelease": "beta 5"
+   },
+   {
+    "version": "3.0",
+    "build": "7A341",
+    "status": "planned"
+   },
+   {
+    "version": "3.1",
+    "build": "7C97d",
+    "status": "planned",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "3.1",
+    "build": "7C106c",
+    "status": "planned",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "3.1",
+    "build": "7C116a",
+    "status": "planned",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "3.1.1",
+    "build": "7C145",
+    "status": "planned"
+   },
+   {
+    "version": "3.1.2",
+    "build": "7D11",
+    "status": "planned"
+   },
+   {
+    "version": "3.1.3",
+    "build": "7E18",
+    "status": "planned"
+   }
+  ]
+ },
+ {
+  "board": "n72ap",
+  "name": "iPod touch (2nd generation)",
+  "versions": [
+   {
+    "version": "2.1.1",
+    "build": "5F138",
+    "status": "runs"
+   },
+   {
+    "version": "2.2",
+    "build": "5G77a",
+    "status": "runs"
+   },
+   {
+    "version": "2.2.1",
+    "build": "5H11a",
+    "status": "runs"
+   },
+   {
+    "version": "3.0",
+    "build": "7A259g",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "3.0",
+    "build": "7A280f",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "3.0",
+    "build": "7A300g",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "3.0",
+    "build": "7A312g",
+    "status": "untested",
+    "prerelease": "beta 5"
+   },
+   {
+    "version": "3.0",
+    "build": "7A341",
+    "status": "runs"
+   },
+   {
+    "version": "3.1",
+    "build": "7C97d",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "3.1",
+    "build": "7C106c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "3.1.1",
+    "build": "7C145",
+    "status": "runs"
+   },
+   {
+    "version": "3.1.2",
+    "build": "7D11",
+    "status": "runs"
+   },
+   {
+    "version": "3.1.3",
+    "build": "7E18",
+    "status": "runs"
+   },
+   {
+    "version": "4.0",
+    "build": "8A230m",
+    "status": "runs",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.0",
+    "build": "8A248c",
+    "status": "runs",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.0",
+    "build": "8A260b",
+    "status": "runs",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.0",
+    "build": "8A274b",
+    "status": "runs",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "4.0",
+    "build": "8A293",
+    "status": "runs"
+   },
+   {
+    "version": "4.0.2",
+    "build": "8A400",
+    "status": "runs"
+   },
+   {
+    "version": "4.1",
+    "build": "8B5080c",
+    "status": "runs",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.1",
+    "build": "8B5091b",
+    "status": "runs",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.1",
+    "build": "8B5097d",
+    "status": "runs",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.1",
+    "build": "8B117",
+    "status": "runs"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5091e",
+    "status": "runs",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5101c",
+    "status": "runs",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5115c",
+    "status": "runs",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.2",
+    "build": "8C134",
+    "status": "runs",
+    "prerelease": "gm 1"
+   },
+   {
+    "version": "4.2.1",
+    "build": "8C148",
+    "status": "runs"
+   }
+  ]
+ },
+ {
+  "board": "n18ap",
+  "name": "iPod touch (3rd generation)",
+  "versions": [
+   {
+    "version": "3.1.1",
+    "build": "7C145",
+    "status": "runs"
+   },
+   {
+    "version": "3.1.1",
+    "build": "7C146",
+    "status": "runs"
+   },
+   {
+    "version": "3.1.2",
+    "build": "7D11",
+    "status": "runs"
+   },
+   {
+    "version": "3.1.3",
+    "build": "7E18",
+    "status": "runs"
+   },
+   {
+    "version": "4.0",
+    "build": "8A230m",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.0",
+    "build": "8A248c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.0",
+    "build": "8A260b",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.0",
+    "build": "8A274b",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "4.0",
+    "build": "8A293",
+    "status": "runs"
+   },
+   {
+    "version": "4.0.2",
+    "build": "8A400",
+    "status": "runs"
+   },
+   {
+    "version": "4.1",
+    "build": "8B5080c",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.1",
+    "build": "8B5091b",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.1",
+    "build": "8B5097d",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.1",
+    "build": "8B117",
+    "status": "runs"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5091e",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5101c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5115c",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.2",
+    "build": "8C134",
+    "status": "untested",
+    "prerelease": "gm 1"
+   },
+   {
+    "version": "4.2.1",
+    "build": "8C148",
+    "status": "runs"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5148b",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5153d",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5166b",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.3",
+    "build": "8F190",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.1",
+    "build": "8G4",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.2",
+    "build": "8H7",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.3",
+    "build": "8J2",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.4",
+    "build": "8K2",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.5",
+    "build": "8L1",
+    "status": "runs"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5220p",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5248d",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5259f",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5274d",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5288d",
+    "status": "untested",
+    "prerelease": "beta 5"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5302b",
+    "status": "untested",
+    "prerelease": "beta 6"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5313e",
+    "status": "untested",
+    "prerelease": "beta 7"
+   },
+   {
+    "version": "5.0",
+    "build": "9A334",
+    "status": "runs"
+   },
+   {
+    "version": "5.0.1",
+    "build": "9A402",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "5.0.1",
+    "build": "9A404",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "5.0.1",
+    "build": "9A405",
+    "status": "runs"
+   },
+   {
+    "version": "5.1",
+    "build": "9B5117b",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "5.1",
+    "build": "9B5127c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "5.1",
+    "build": "9B5141a",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "5.1",
+    "build": "9B176",
+    "status": "runs"
+   },
+   {
+    "version": "5.1.1",
+    "build": "9B206",
+    "status": "runs"
+   }
+  ]
+ },
+ {
+  "board": "n81ap",
+  "name": "iPod touch (4th generation)",
+  "versions": [
+   {
+    "version": "4.1",
+    "build": "8B117",
+    "status": "runs"
+   },
+   {
+    "version": "4.1",
+    "build": "8B118",
+    "status": "runs"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5091e",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5101c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5115c",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.2",
+    "build": "8C134",
+    "status": "untested",
+    "prerelease": "gm 1"
+   },
+   {
+    "version": "4.2.1",
+    "build": "8C148",
+    "status": "runs"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5148b",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5153d",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5166b",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.3",
+    "build": "8F190",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.1",
+    "build": "8G4",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.2",
+    "build": "8H7",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.3",
+    "build": "8J2",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.4",
+    "build": "8K2",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.5",
+    "build": "8L1",
+    "status": "runs"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5220p",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5248d",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5259f",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5274d",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5288d",
+    "status": "untested",
+    "prerelease": "beta 5"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5302b",
+    "status": "untested",
+    "prerelease": "beta 6"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5313e",
+    "status": "untested",
+    "prerelease": "beta 7"
+   },
+   {
+    "version": "5.0",
+    "build": "9A334",
+    "status": "runs"
+   },
+   {
+    "version": "5.0.1",
+    "build": "9A402",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "5.0.1",
+    "build": "9A404",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "5.0.1",
+    "build": "9A405",
+    "status": "runs"
+   },
+   {
+    "version": "5.1",
+    "build": "9B5117b",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "5.1",
+    "build": "9B5127c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "5.1",
+    "build": "9B5141a",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "5.1",
+    "build": "9B176",
+    "status": "runs"
+   },
+   {
+    "version": "5.1.1",
+    "build": "9B206",
+    "status": "runs"
+   },
+   {
+    "version": "6.0",
+    "build": "10A5316k",
+    "status": "runs",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "6.0",
+    "build": "10A5338d",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "6.0",
+    "build": "10A5355d",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "6.0",
+    "build": "10A5376e",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "6.0",
+    "build": "10A403",
+    "status": "runs"
+   },
+   {
+    "version": "6.0.1",
+    "build": "10A523",
+    "status": "runs"
+   },
+   {
+    "version": "6.1",
+    "build": "10B5095f",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "6.1",
+    "build": "10B5105c",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "6.1",
+    "build": "10B5117b",
+    "status": "untested",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "6.1",
+    "build": "10B5126b",
+    "status": "untested",
+    "prerelease": "beta 4"
+   },
+   {
+    "version": "6.1",
+    "build": "10B144",
+    "status": "runs"
+   },
+   {
+    "version": "6.1.1",
+    "build": "10B311",
+    "status": "untested",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "6.1.2",
+    "build": "10B146",
+    "status": "runs"
+   },
+   {
+    "version": "6.1.3",
+    "build": "10B318",
+    "status": "untested",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "6.1.3",
+    "build": "10B329",
+    "status": "runs"
+   },
+   {
+    "version": "6.1.5",
+    "build": "10B400",
+    "status": "runs"
+   },
+   {
+    "version": "6.1.6",
+    "build": "10B500",
+    "status": "runs"
+   }
+  ]
+ },
+ {
+  "board": "k48ap",
+  "name": "iPad",
+  "versions": [
+   {
+    "version": "3.2",
+    "build": "7B367",
+    "status": "runs"
+   },
+   {
+    "version": "3.2.1",
+    "build": "7B405",
+    "status": "runs"
+   },
+   {
+    "version": "3.2.2",
+    "build": "7B500",
+    "status": "runs"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5091e",
+    "status": "runs",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5101c",
+    "status": "runs",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.2",
+    "build": "8C5115c",
+    "status": "runs",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.2",
+    "build": "8C134",
+    "status": "runs",
+    "prerelease": "gm 1"
+   },
+   {
+    "version": "4.2",
+    "build": "8C134b",
+    "status": "runs",
+    "prerelease": "gm 2"
+   },
+   {
+    "version": "4.2.1",
+    "build": "8C148",
+    "status": "runs"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5148b",
+    "status": "runs",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5153d",
+    "status": "runs",
+    "prerelease": "beta 2"
+   },
+   {
+    "version": "4.3",
+    "build": "8F5166b",
+    "status": "runs",
+    "prerelease": "beta 3"
+   },
+   {
+    "version": "4.3",
+    "build": "8F190",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.1",
+    "build": "8G4",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.2",
+    "build": "8H7",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.3",
+    "build": "8J3",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.4",
+    "build": "8K2",
+    "status": "runs"
+   },
+   {
+    "version": "4.3.5",
+    "build": "8L1",
+    "status": "runs"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5220p",
+    "status": "runs",
+    "prerelease": "beta 1"
+   },
+   {
+    "version": "5.0",
+    "build": "9A5288d",
+    "status": "runs",
+    "prerelease": "beta 5"
+   },
+   {
+    "version": "5.0",
+    "build": "9A334",
+    "status": "runs"
+   },
+   {
+    "version": "5.0.1",
+    "build": "9A405",
+    "status": "runs"
+   },
+   {
+    "version": "5.1",
+    "build": "9B176",
+    "status": "runs"
+   },
+   {
+    "version": "5.1.1",
+    "build": "9B206",
+    "status": "runs"
+   }
+  ]
+ }
+]

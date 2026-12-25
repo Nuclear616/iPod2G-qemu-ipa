@@ -36,11 +36,15 @@ What the guest saves goes to `changes.bin` in the folder of the NAND image and i
 
 The app does not contain firmware. **Download the files** gets the three images for iPhone OS 2.1.1 from the [release of the qemu-ios project](https://github.com/devos50/qemu-ios/releases/tag/n72ap_v1), checks their SHA-256 hashes, and unpacks the NAND image. That is a download of 260 MB, and 1.1 GB afterwards. Images that are already there are kept.
 
+## Devices and versions
+
+The app starts one device so far, the iPod touch 2G with iPhone OS 2.1.1. The **Devices** page lists the others that [Light Touch](https://github.com/samhenrigold/LightTouchMac) by Sam Henri Gold runs with [its emulator](https://github.com/samhenrigold/qemu-ios), which this app is moving to: from the original iPhone and iPod touch to the iPhone 4, the iPad and iOS 10 on the iPhone 5. `guest/make-device-list.py` makes `Sources/SupportedDevices.json` for that page from Light Touch's catalog.
+
 ## Cydia
 
 **Settings → Install Cydia** is on by default, and puts Cydia 1.1.27 and what it needs on the iPod the next time that it starts. The home screen can restart once after that, while Cydia finishes installing itself. Unsigned programs run, since the images already turn off the signature checks of the kernel.
 
-`guest/make-cydia.py` packs this when the app gets built, from Saurik's own packages with the hashes in `guest/cydia-packages.txt`. It changes two places in Cydia, which otherwise quits at once on iPhone OS 2 and after the emulator was closed at a bad time. It also skips the step that moves folders to another partition, keeps APT's cache in a folder which the iPod empties when it starts, and has Cydia stay at this version, the last one that runs on this processor.
+`guest/make-cydia.py` packs this when the app gets built, from Saurik's own packages with the hashes in `guest/cydia-packages.txt`. It changes two places in Cydia, which otherwise quits at once on iPhone OS 2 and after the emulator was closed at a bad time. It also skips the step that moves folders to another partition, keeps APT's cache in a folder which the iPod empties when it starts, and gives this Cydia a version above all others, as a complete upgrade would otherwise replace it with one that quits at once. Where that already happened, starting the iPod with a new version of the app repairs it, and keeps the other packages.
 
 ## Internet
 

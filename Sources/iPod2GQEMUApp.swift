@@ -113,6 +113,14 @@ final class QEMUFileStore: ObservableObject {
         }
     }
 
+    /// The names of the archives that the engine unpacked, which it keeps at the start of the file with the changes.
+    private static func installedArchives(in changes: URL) -> [String] {
+        guard let file = try? FileHandle(forReadingFrom: changes) else { return [] }
+        defer { try? file.close() }
+        let header = (try? file.read(upToCount: 4096)) ?? Data()
+        return header.dropFirst(8).split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+    }
+
     func startBoot() {
         refreshJITStatus()
         guard jitAvailable else { return }
@@ -123,7 +131,8 @@ final class QEMUFileStore: ObservableObject {
         }
 
         guard let services = Bundle.main.url(forResource: "services-2", withExtension: "tar"),
-              let cydia = Bundle.main.url(forResource: "cydia-2", withExtension: "tar"),
+              let cydia = Bundle.main.url(forResource: "cydia-3", withExtension: "tar"),
+              let repair = Bundle.main.url(forResource: "cydia-repair-1", withExtension: "tar"),
               let roots = Bundle.main.url(forResource: "cacert", withExtension: "pem"),
               let support = try? FileManager.default.url(
                 for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) else {
@@ -131,10 +140,13 @@ final class QEMUFileStore: ObservableObject {
             return
         }
 
-        // The engine unpacks each of these only once.
-        let install = installsCydia ? "\(services.path):\(cydia.path)" : services.path
+        // The engine unpacks each of these only once. Where an earlier version of this app installed
+        // Cydia, only replace Cydia itself, to keep the list of the packages that got installed since.
+        let changes = nand.appendingPathComponent(Self.changesName)
+        let hasOlderCydia = Self.installedArchives(in: changes).contains { ["cydia-1.tar", "cydia-2.tar"].contains($0) }
+        let install = installsCydia ? "\(services.path):\((hasOlderCydia ? repair : cydia).path)" : services.path
         let arguments: [String] = [
-            bootrom.path, nand.path, nor.path, nand.appendingPathComponent(Self.changesName).path,
+            bootrom.path, nand.path, nor.path, changes.path,
             storageDirectory.appendingPathComponent(Self.logName).path, install, roots.path,
             // Not with the images, as it holds a private key.
             support.appendingPathComponent("authority.key").path
@@ -515,8 +527,9 @@ struct ClassicRootView: View {
         VStack(spacing: 0) {
             Group {
                 switch selectedTab {
-                case 1: QEMUFilesPage()
-                case 2: QEMUSettingsPage()
+                case 1: DevicesPage()
+                case 2: QEMUFilesPage()
+                case 3: QEMUSettingsPage()
                 default: BootQEMUPage()
                 }
             }
@@ -559,6 +572,7 @@ struct ClassicTabBar: View {
     @Binding var selection: Int
     private let items = [
         ("Boot", "power"),
+        ("Devices", "ipad.and.iphone"),
         ("Files", "folder.fill"),
         ("Settings", "gearshape.fill")
     ]

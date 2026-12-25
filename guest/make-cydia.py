@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Packs Cydia and what it needs for the nand-install option of the emulator.
 
-Usage: make-cydia.py <directory> <output.tar>
+Usage: make-cydia.py <directory> <output.tar> <repair.tar>
        make-cydia.py --pin <directory> <package>...   (print a list of packages)
 
 Downloads the packages in cydia-packages.txt to the directory, unless they already are
@@ -12,8 +12,13 @@ None of their scripts can run here. The two that matter do when the iPod starts,
 Cydia then installs what is in its AutoInstall folder.
 
 Cydia is changed in two places, without which it does not start on iPhone OS 2, and not
-after the emulator was closed at a bad time.
+after the emulator was closed at a bad time. It also gets a version above all others, as
+it would replace itself with a version without these changes in a complete upgrade.
+
+The second archive only has Cydia itself, to repair it where that already happened. It
+leaves the list of installed packages alone.
 """
+import gzip
 import hashlib
 import io
 import lzma
@@ -50,8 +55,11 @@ CYDIA_CHANGES = [
      "b82300eb"              # bl _ftruncate
      "b5ffffea"),            # b 0x5b6e4
 ]
-# Later versions would undo the change
-PREFERENCES = b"Package: cydia\nPin: version 1.1.27\nPin-Priority: 1001\n"
+# Put before the version, this makes it newer than all without one
+CYDIA_EPOCH = b"1:"
+# Also keeps the installed version. This replaces a file that asked for 1.1.27, which
+# would now be the one without the changes.
+PREFERENCES = b"Package: cydia\nPin: release a=now\nPin-Priority: 1001\n"
 # APT keeps what it read in these files, and Cydia hangs with files that were only written
 # in part when the emulator closed. The iPod empties this folder when it starts.
 APT_CACHE = (b'Dir::Cache::pkgcache "/tmp/cydia-pkgcache.bin";\n'
@@ -103,11 +111,31 @@ def patch_cydia(program):
     return bytes(program)
 
 
+def patch_control(data):
+    """The control archive of Cydia with the changed version."""
+    result = io.BytesIO()
+    with tarfile.open(fileobj=io.BytesIO(data)) as source, \
+         gzip.GzipFile(fileobj=result, mode="wb", mtime=0) as packed, \
+         tarfile.open(fileobj=packed, mode="w", format=tarfile.USTAR_FORMAT) as output:
+        for member in source:
+            contents = source.extractfile(member).read() if member.isfile() else b""
+            if clean(member.name) == "control":
+                before, version, after = contents.partition(b"\nVersion: ")
+                if not version or after.split(b"\n")[0] != b"1.1.27":
+                    raise ValueError("this is a different Cydia")
+                contents = before + version + CYDIA_EPOCH + after
+                member.size = len(contents)
+            output.addfile(member, io.BytesIO(contents))
+    return result.getvalue()
+
+
 def patch_package(data):
-    """The package of Cydia with the changed program."""
+    """The package of Cydia with the changed program and version."""
     result = [data[:8]]
     for name, contents in archive_members(data):
-        if name.startswith("data."):
+        if name == "control.tar.gz":
+            contents = patch_control(contents)
+        elif name.startswith("data."):
             if not name.endswith(".lzma"):
                 raise ValueError("this is a different Cydia")
             tar = lzma.decompress(contents)
@@ -177,7 +205,27 @@ class Output:
         self.tar.addfile(info, io.BytesIO(data))
 
 
-def main(directory, output_path):
+def add_settings(output):
+    output.add_file("etc/apt/preferences", PREFERENCES)
+    output.add_file("etc/apt/apt.conf.d/cache", APT_CACHE)
+    # Keeps Cydia from moving folders to another partition, as the iPod only has one
+    output.add_file(".cydia_no_stash", b"")
+
+
+def make_repair(contents, output_path):
+    """Puts back the files, and leaves it to the package to correct the database."""
+    output = Output(output_path)
+    data = open_package(contents)[1]
+    for member in data:
+        path = clean(member.name)
+        if path:
+            output.add(member, path, data.extractfile(member).read() if member.isfile() else b"")
+    output.add_file(AUTO_INSTALL + "cydia.deb", contents)
+    add_settings(output)
+    output.tar.close()
+
+
+def main(directory, output_path, repair_path):
     os.makedirs(directory, exist_ok=True)
     output = Output(output_path)
     status = []
@@ -187,13 +235,14 @@ def main(directory, output_path):
         contents = fetch(directory, name, digest)
         if os.path.basename(name).startswith("cydia_"):
             contents = patch_package(contents)
+            make_repair(contents, repair_path)
         control, data = open_package(contents)
         about = {clean(m.name): (m, control.extractfile(m).read()) for m in control if m.isfile()}
         text = about["control"][1].decode().strip("\n")
         package = text.split("Package:", 1)[1].split("\n", 1)[0].strip()
 
         if package in INSTALL_AGAIN:
-            output.add_file(AUTO_INSTALL + os.path.basename(name), contents)
+            output.add_file(AUTO_INSTALL + package + ".deb", contents)
 
         paths = ["/."]
         for member in data:
@@ -219,10 +268,7 @@ def main(directory, output_path):
         status.append(entry)
     output.add_file(DATABASE + "status", ("\n\n".join(status) + "\n\n").encode())
     output.add_file(DATABASE + "available", b"")
-    output.add_file("etc/apt/preferences", PREFERENCES)
-    output.add_file("etc/apt/apt.conf.d/cache", APT_CACHE)
-    # Keeps Cydia from moving folders to another partition, as the iPod only has one
-    output.add_file(".cydia_no_stash", b"")
+    add_settings(output)
     output.tar.close()
 
 
@@ -231,7 +277,7 @@ if __name__ == "__main__":
         for name in sys.argv[3:]:
             with open(os.path.join(sys.argv[2], name), "rb") as file:
                 print("debs/" + name, hashlib.sha256(file.read()).hexdigest())
-    elif len(sys.argv) == 3:
+    elif len(sys.argv) == 4:
         main(*sys.argv[1:])
     else:
         sys.exit(__doc__)
