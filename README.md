@@ -1,3 +1,4 @@
+made with the help of claude
 # iPod2G QEMU IPA
 
 An iOS app work area for a QEMU-based iPod touch 2G (N72AP) emulator.
