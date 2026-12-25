@@ -122,8 +122,8 @@ final class QEMUFileStore: ObservableObject {
             return
         }
 
-        guard let services = Bundle.main.url(forResource: "services-1", withExtension: "tar"),
-              let cydia = Bundle.main.url(forResource: "cydia-1", withExtension: "tar"),
+        guard let services = Bundle.main.url(forResource: "services-2", withExtension: "tar"),
+              let cydia = Bundle.main.url(forResource: "cydia-2", withExtension: "tar"),
               let roots = Bundle.main.url(forResource: "cacert", withExtension: "pem"),
               let support = try? FileManager.default.url(
                 for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) else {

@@ -1,0 +1,134 @@
+diff --git a/hw/arm/ipod_touch_tvout.c b/hw/arm/ipod_touch_tvout.c
+index 41dcd9f..bb2a0e7 100644
+--- a/hw/arm/ipod_touch_tvout.c
++++ b/hw/arm/ipod_touch_tvout.c
+@@ -1,6 +1,39 @@
+ #include "hw/arm/ipod_touch_tvout.h"
+ #include "qapi/error.h"
+ 
++#define SDO_IRQ_FRAME 0x1
++
++static void update_irq(IPodTouchTVOutState *s)
++{
++    qemu_set_irq(s->irq, (s->sdo_irq & ~s->sdo_irq_mask) != 0);
++}
++
++/*
++ * The driver waits for the end of a frame after each change, also with no TV. It asks for
++ * the next frame when it handles that interrupt, so it has to come after the time of one.
++ */
++static void start_frame(IPodTouchTVOutState *s)
++{
++    if ((s->mixer1_status & MXR_STATUS_RUN) && (s->sdo_clkcon & 1)) {
++        if (!timer_pending(s->frame_timer)) {
++            timer_mod(s->frame_timer,
++                      qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / 60);
++        }
++    } else {
++        timer_del(s->frame_timer);
++    }
++}
++
++static void end_frame(void *opaque)
++{
++    IPodTouchTVOutState *s = opaque;
++
++    s->mixer1_status |= MXR_STATUS_UPDATED;
++    s->sdo_irq |= SDO_IRQ_FRAME;
++    update_irq(s);
++    start_frame(s);
++}
++
+ static uint64_t ipod_touch_tvout_sdo_read(void *opaque, hwaddr offset, unsigned size)
+ {
+     IPodTouchTVOutState *s = (IPodTouchTVOutState *)opaque;
+@@ -32,16 +65,18 @@ static void ipod_touch_tvout_sdo_write(void *opaque, hwaddr offset, uint64_t val
+     switch(offset) {
+         case SDO_CLKCON:
+             s->sdo_clkcon = value;
++            start_frame(s);
+             return;
+         case SDO_CONFIG:
+             s->sdo_config = value;
+             return;
+         case SDO_IRQ:
+-            s->sdo_irq = 0x0;
+-            qemu_irq_lower(s->irq);
++            s->sdo_irq &= ~value;
++            update_irq(s);
+             return;
+         case SDO_IRQMASK:
+             s->sdo_irq_mask = value;
++            update_irq(s);
+             return;
+     }
+ }
+@@ -54,7 +89,8 @@ static uint64_t ipod_touch_tvout_mixer1_read(void *opaque, hwaddr offset, unsign
+ 
+     switch(offset) {
+         case MXR_STATUS:
+-            return 0x4;
++            /* It stops at once, which the driver waits for when it turns this off */
++            return s->mixer1_status | MXR_STATUS_STOPPED;
+         case MXR_CFG:
+             return s->mixer1_cfg;
+         default:
+@@ -72,11 +108,8 @@ static void ipod_touch_tvout_mixer1_write(void *opaque, hwaddr offset, uint64_t
+ 
+     switch(offset) {
+         case MXR_STATUS:
+-            if((value & 0x1) && (s->sdo_irq_mask & 1) == 0 && s->irq_count < 2) {
+-                s->sdo_irq = 0x1;
+-                s->irq_count += 1; // ugly hack for now
+-                qemu_irq_raise(s->irq);
+-            }
++            s->mixer1_status = value;
++            start_frame(s);
+             break;
+         case MXR_CFG:
+             s->mixer1_cfg = value;
+@@ -155,6 +188,12 @@ static void ipod_touch_tvout_init(Object *obj)
+     sysbus_init_mmio(sbd, &s->sdo_iomem);
+ 
+     sysbus_init_irq(sbd, &s->irq);
++    s->frame_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, end_frame, s);
++}
++
++static void ipod_touch_tvout_finalize(Object *obj)
++{
++    timer_free(IPOD_TOUCH_TVOUT(obj)->frame_timer);
+ }
+ 
+ static void ipod_touch_tvout_class_init(ObjectClass *klass, void *data)
+@@ -167,6 +206,7 @@ static const TypeInfo ipod_touch_tvout_type_info = {
+     .parent = TYPE_SYS_BUS_DEVICE,
+     .instance_size = sizeof(IPodTouchTVOutState),
+     .instance_init = ipod_touch_tvout_init,
++    .instance_finalize = ipod_touch_tvout_finalize,
+     .class_init = ipod_touch_tvout_class_init,
+ };
+ 
+diff --git a/include/hw/arm/ipod_touch_tvout.h b/include/hw/arm/ipod_touch_tvout.h
+index bf343b4..759932b 100644
+--- a/include/hw/arm/ipod_touch_tvout.h
++++ b/include/hw/arm/ipod_touch_tvout.h
+@@ -14,6 +14,9 @@
+ #define SDO_IRQMASK 0x284
+ 
+ #define MXR_STATUS 0x0
++#define   MXR_STATUS_RUN     (1 << 0)
++#define   MXR_STATUS_STOPPED (1 << 1)
++#define   MXR_STATUS_UPDATED (1 << 2)
+ #define MXR_CFG 0x4
+ 
+ #define TYPE_IPOD_TOUCH_TVOUT                "ipodtouch.tvout"
+@@ -38,7 +41,7 @@ typedef struct IPodTouchTVOutState {
+     uint32_t sdo_irq;
+     uint32_t sdo_irq_mask;
+ 
+-    uint32_t irq_count;
++    QEMUTimer *frame_timer;
+ } IPodTouchTVOutState;
+ 
+ #endif
+\ No newline at end of file

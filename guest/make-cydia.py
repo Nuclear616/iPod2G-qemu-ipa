@@ -52,6 +52,10 @@ CYDIA_CHANGES = [
 ]
 # Later versions would undo the change
 PREFERENCES = b"Package: cydia\nPin: version 1.1.27\nPin-Priority: 1001\n"
+# APT keeps what it read in these files, and Cydia hangs with files that were only written
+# in part when the emulator closed. The iPod empties this folder when it starts.
+APT_CACHE = (b'Dir::Cache::pkgcache "/tmp/cydia-pkgcache.bin";\n'
+             b'Dir::Cache::srcpkgcache "/tmp/cydia-srcpkgcache.bin";\n')
 
 
 def archive_members(data):
@@ -216,6 +220,9 @@ def main(directory, output_path):
     output.add_file(DATABASE + "status", ("\n\n".join(status) + "\n\n").encode())
     output.add_file(DATABASE + "available", b"")
     output.add_file("etc/apt/preferences", PREFERENCES)
+    output.add_file("etc/apt/apt.conf.d/cache", APT_CACHE)
+    # Keeps Cydia from moving folders to another partition, as the iPod only has one
+    output.add_file(".cydia_no_stash", b"")
     output.tar.close()
 
 

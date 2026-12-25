@@ -38,9 +38,9 @@ The app does not contain firmware. **Download the files** gets the three images 
 
 ## Cydia
 
-**Settings → Install Cydia** is on by default, and puts Cydia 1.1.27 and what it needs on the iPod the next time that it starts. Opened for the first time, Cydia prepares the file system for a minute and closes; it is ready after that. Unsigned programs run, since the images already turn off the signature checks of the kernel.
+**Settings → Install Cydia** is on by default, and puts Cydia 1.1.27 and what it needs on the iPod the next time that it starts. The home screen can restart once after that, while Cydia finishes installing itself. Unsigned programs run, since the images already turn off the signature checks of the kernel.
 
-`guest/make-cydia.py` packs this when the app gets built, from Saurik's own packages with the hashes in `guest/cydia-packages.txt`. It changes two places in Cydia, which otherwise quits at once on iPhone OS 2 and after the emulator was closed at a bad time, and has Cydia stay at this version, the last one that runs on this processor.
+`guest/make-cydia.py` packs this when the app gets built, from Saurik's own packages with the hashes in `guest/cydia-packages.txt`. It changes two places in Cydia, which otherwise quits at once on iPhone OS 2 and after the emulator was closed at a bad time. It also skips the step that moves folders to another partition, keeps APT's cache in a folder which the iPod empties when it starts, and has Cydia stay at this version, the last one that runs on this processor.
 
 ## Internet
 
@@ -50,7 +50,7 @@ The guest sees an open Wi-Fi network named **QEMU**, which shares the connection
 
 Secure connections work with current certificates, although iPhone OS 2.1.1 only knows TLS 1.0 and SHA-1. The emulator ends the guest's connections to the HTTPS, SMTPS, IMAPS and POP3S ports itself, and connects to the actual server with TLS 1.2. It checks that server's certificate against Mozilla's root certificates of the day that the app was built, and shows the guest a certificate from an authority that it created for this guest only. Its key stays in the app. If the server's certificate is not valid, the guest warns about it as usual. Connections to a bare address, and those that become secure later (STARTTLS), do not get this. Nor does it make old Safari understand today's pages.
 
-Common firmware images have the DNS service turned off, so the app turns it back on with the files in `guest/services`. `engine/patches/0012-ipod-touch-names-and-https.patch` contains both the installer for those files and the secure connections.
+Common firmware images have the DNS service turned off, so the app turns it back on with the files in `guest/services`. Those also keep the home screen from drawing with the graphics chip, which is not emulated and made it freeze when an app opened. `engine/patches/0012-ipod-touch-names-and-https.patch` contains both the installer for those files and the secure connections.
 
 ## Build workflow
 
