@@ -1312,10 +1312,10 @@ index da477ca..3b3ff2d 100644
      int i;
 diff --git a/hw/arm/ipod_touch_tls.c b/hw/arm/ipod_touch_tls.c
 new file mode 100644
-index 0000000..6c86293
+index 0000000..c6fa6cc
 --- /dev/null
 +++ b/hw/arm/ipod_touch_tls.c
-@@ -0,0 +1,904 @@
+@@ -0,0 +1,905 @@
 +/*
 + * Secure connections for the iPod Touch
 + *
@@ -1332,6 +1332,7 @@ index 0000000..6c86293
 + */
 +#include "qemu/osdep.h"
 +#include "qemu/bswap.h"
++#include "qemu/cutils.h"
 +#include "qemu/error-report.h"
 +#include "qemu/main-loop.h"
 +#include "qemu/sockets.h"
