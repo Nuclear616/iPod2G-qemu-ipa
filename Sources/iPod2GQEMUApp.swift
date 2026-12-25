@@ -35,7 +35,8 @@ final class QEMUFileStore: ObservableObject {
     }
 
     private static let logName = "qemu.log"
-    private let rawNANDCapacity = Int64(8) * 1024 * 1024 * 1024
+    /// In the NAND folder, so that it goes away together with the image.
+    private static let changesName = "changes.bin"
     private let storageHeadroom = Int64(512) * 1024 * 1024
 
     @Published private(set) var bootAssetStatus: [(name: String, found: Bool)] = [
@@ -110,7 +111,8 @@ final class QEMUFileStore: ObservableObject {
 
         let log = storageDirectory.appendingPathComponent(Self.logName)
         var message = [CChar](repeating: 0, count: 512)
-        guard qemu_ios_start(bootrom.path, nand.path, nor.path, log.path, &message, message.count) == 0 else {
+        guard qemu_ios_start(bootrom.path, nand.path, nor.path,
+                             nand.appendingPathComponent(Self.changesName).path, log.path, &message, message.count) == 0 else {
             status = String(cString: message)
             return
         }
@@ -133,6 +135,21 @@ final class QEMUFileStore: ObservableObject {
         isRunning = false
         needsRelaunch = true
         status = "The iPod has stopped. Close and reopen the app to boot it again."
+    }
+
+    /// Forgets everything that the guest has saved since its NAND was imported.
+    func eraseGuest() {
+        guard !isRunning, let nand = Self.locateBootAssets(in: files).nand else { return }
+        let changes = nand.appendingPathComponent(Self.changesName)
+        do {
+            if FileManager.default.fileExists(atPath: changes.path) {
+                try FileManager.default.removeItem(at: changes)
+            }
+            status = "The iPod is back to its imported state."
+        } catch {
+            status = "Could not erase the iPod: \(error.localizedDescription)"
+        }
+        refreshAvailableStorage()
     }
 
     func setPaused(_ paused: Bool) {
@@ -213,7 +230,7 @@ final class QEMUFileStore: ObservableObject {
                 do {
                     let sourceSize = try Self.sizeOfItem(at: source, fileManager: fileManager)
                     let freeSpace = try Self.freeSpace(at: self.storageDirectory, fileManager: fileManager)
-                    let required = sourceSize + self.rawNANDCapacity + self.storageHeadroom
+                    let required = sourceSize + self.storageHeadroom
                     guard freeSpace >= required else {
                         let needed = ByteCountFormatter.string(fromByteCount: required, countStyle: .file)
                         let available = ByteCountFormatter.string(fromByteCount: freeSpace, countStyle: .file)
@@ -367,7 +384,7 @@ final class QEMUFileStore: ObservableObject {
         var errorDescription: String? {
             switch self {
             case let .insufficientSpace(needed, available):
-                return "Need at least \(needed) free, including 8 GB for NAND growth and 512 MB headroom; \(available) is available."
+                return "Need at least \(needed) free, including 512 MB for what the iPod saves; \(available) is available."
             case let .duplicateFile(name):
                 return "\(name) is already in the library."
             case let .cannotReadSize(name):
@@ -613,7 +630,7 @@ struct QEMUFilesPage: View {
                     panelTitle("ON-DEVICE STORAGE", icon: "internaldrive.fill")
                     infoRow("Available space", fileStore.availableStorage)
                     infoRow("N72AP raw NAND", "8 GiB • about 7 GB usable")
-                    Text("Imported images are copied into the app. Keep at least 8 GB free for NAND writes.")
+                    Text("Imported images are copied into the app. What the iPod saves is stored next to its NAND image, which itself stays unchanged.")
                         .font(.system(size: 10)).foregroundStyle(.white.opacity(0.45))
                 }.padding(16).background(ClassicPanel())
                 VStack(alignment: .leading, spacing: 13) {
@@ -721,59 +738,44 @@ struct QEMUFilesPage: View {
 }
 
 struct QEMUSettingsPage: View {
-    @State private var firmwareVersion = "iPhone OS 2.1.1"
-    @State private var displayScale = 2.0
-    @State private var audioEnabled = true
-    @State private var bootFromDisk = false
-    @State private var showAdvanced = false
-    private let brass = Color(red: 0.77, green: 0.65, blue: 0.39)
+    @EnvironmentObject private var fileStore: QEMUFileStore
+    @State private var confirmingErase = false
+
+    private var hasNAND: Bool {
+        fileStore.bootAssetStatus.contains { $0.name == "NAND" && $0.found }
+    }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
-                pageHeader("Settings", subtitle: "EMULATOR CONFIGURATION")
+                pageHeader("Settings", subtitle: "EMULATED DEVICE")
                 VStack(alignment: .leading, spacing: 13) {
-                    panelTitle("DEVICE PROFILE", icon: "iphone")
-                    settingsRow("Target device", value: "iPod touch 2G (N72AP)")
-                    settingsRow("CPU architecture", value: "ARMv6")
-                    settingsRow("Machine", value: "iPod touch 2G")
-                    Divider().overlay(.white.opacity(0.1))
-                    Text("Firmware preset").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                    Picker("Firmware preset", selection: $firmwareVersion) {
-                        Text("iPhone OS 2.1.1").tag("iPhone OS 2.1.1")
-                        Text("iPhone OS 3.1.3").tag("iPhone OS 3.1.3")
-                        Text("Custom image").tag("Custom image")
-                    }.pickerStyle(.menu).tint(brass)
+                    panelTitle("DEVICE", icon: "iphone")
+                    settingsRow("Model", value: "iPod touch 2G (N72AP)")
+                    settingsRow("Processor", value: "ARMv6, 128 MB of memory")
+                    settingsRow("Firmware", value: "iPhone OS 2.1.1")
                 }.padding(16).background(ClassicPanel())
 
                 VStack(alignment: .leading, spacing: 13) {
-                    panelTitle("DISPLAY & AUDIO", icon: "display")
-                    HStack {
-                        Text("Display scale").font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                        Spacer()
-                        Text(String(format: "%.1fx", displayScale)).font(.system(size: 12, weight: .bold, design: .monospaced)).foregroundStyle(brass)
-                    }
-                    Slider(value: $displayScale, in: 1...4, step: 0.5).tint(brass)
-                    Toggle("Enable audio", isOn: $audioEnabled).tint(brass).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                    panelTitle("INTERNET", icon: "wifi")
+                    settingsRow("Wi-Fi network", value: "QEMU")
+                    Text("Choose this network in the iPod’s own Settings. It uses the connection of this device.")
+                        .font(.system(size: 10)).foregroundStyle(.white.opacity(0.45))
                 }.padding(16).background(ClassicPanel())
 
                 VStack(alignment: .leading, spacing: 13) {
-                    panelTitle("BOOT OPTIONS", icon: "power")
-                    Toggle("Prefer disk boot", isOn: $bootFromDisk).tint(brass).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                    Toggle("Show advanced options", isOn: $showAdvanced).tint(brass).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                    if showAdvanced {
-                        Divider().overlay(.white.opacity(0.1))
-                        settingsRow("CPU model", value: "ARM1176JZF-S (planned)")
-                        settingsRow("Acceleration", value: "Software emulation")
-                        Text("These are configuration UI placeholders until the iOS QEMU backend is connected.")
-                            .font(.system(size: 10)).foregroundStyle(.orange.opacity(0.8))
-                    }
+                    panelTitle("STORAGE", icon: "internaldrive.fill")
+                    Text("The iPod keeps its changes between boots. Erasing them returns it to the image that you imported.")
+                        .font(.system(size: 10)).foregroundStyle(.white.opacity(0.45))
+                    Button("Erase the iPod’s changes", role: .destructive) { confirmingErase = true }
+                        .font(.system(size: 13, weight: .bold))
+                        .buttonStyle(.bordered)
+                        .disabled(!hasNAND || fileStore.isRunning)
                 }.padding(16).background(ClassicPanel())
-
-                Text("SETTINGS PREVIEW • VALUES NOT YET APPLIED TO QEMU")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced)).tracking(1)
-                    .foregroundStyle(.white.opacity(0.35))
             }.padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 24)
+        }
+        .confirmationDialog("Erase everything that the iPod has saved?", isPresented: $confirmingErase, titleVisibility: .visible) {
+            Button("Erase", role: .destructive) { fileStore.eraseGuest() }
         }
     }
 }

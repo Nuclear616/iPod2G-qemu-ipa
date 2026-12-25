@@ -262,7 +262,7 @@ struct EmulatorScreen: View {
         .confirmationDialog("Stop the iPod?", isPresented: $confirmingStop, titleVisibility: .visible) {
             Button("Stop", role: .destructive) { fileStore.stopBoot() }
         } message: {
-            Text("Unsaved changes in the guest are lost. You will need to reopen this app to boot again.")
+            Text("Changes from the last half minute may be lost. You will need to reopen this app to boot again.")
         }
     }
 

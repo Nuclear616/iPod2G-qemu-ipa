@@ -23,9 +23,15 @@ While the guest runs, the app shows its 320×480 screen with touch, a Home butto
 
 `engine/ios-bridge.c` connects QEMU to `Sources/QEMUDisplayView.swift`, and `engine/patches` holds the changes to QEMU itself. `engine/test/run-headless.sh` boots your firmware on Linux through the same bridge, plays a script from `engine/test/scenarios` and saves screenshots.
 
+## Storage
+
+What the guest saves goes to `changes.bin` in the folder of the NAND image and is there again after a restart, even if iOS killed the app. As on a real device, the guest writes its files out about every 30 seconds, so the latest changes can be missing then. The image itself is never modified. **Settings → Erase the iPod’s changes** deletes that file.
+
+`engine/patches/0010-ipod-touch-keep-nand-changes.patch` does this, and explains why it saves logical pages instead of the contents of the flash chips.
+
 ## Internet
 
-The guest sees an open Wi-Fi network named **QEMU**, which shares the connection of the device through QEMU's user networking. Choose it in the guest's Settings → Wi-Fi. The guest can open connections, but nothing can connect to it from outside.
+The guest sees an open Wi-Fi network named **QEMU**, which shares the connection of the device through QEMU's user networking. Choose it once in the guest's Settings → Wi-Fi. The guest can open connections, but nothing can connect to it from outside.
 
 `engine/patches/0009-ipod-touch-emulate-the-wi-fi-chip.patch` emulates the BCM4325 chip for Apple's own driver. iPhone OS 2.1.1 predates TLS 1.2 and today's root certificates, so most HTTPS sites do not open in it.
 
@@ -36,9 +42,7 @@ The **Build IPA with iOS QEMU Runtime** workflow compiles the QEMU ARM runtime a
 ## Current limitations
 
 - A physical-device test is still needed to confirm iOS 27 StikJIT integration and boot the supplied iPhone OS 2.1.1 images.
-- Guest changes do not survive a restart: QEMU reads the NAND image but does not write to it yet.
-- The guest forgets the Wi-Fi network for the same reason, so it has to be chosen again after each boot.
-- Wi-Fi has been tested with the headless Linux build, not on a device yet.
+- Wi-Fi and storage have been tested with the headless Linux build, not on a device yet.
 - Jailbreaking, Cydia and current certificates are not implemented.
 - The NAND target is 8 GiB raw capacity; usable guest space is lower after firmware and reserved blocks.
 

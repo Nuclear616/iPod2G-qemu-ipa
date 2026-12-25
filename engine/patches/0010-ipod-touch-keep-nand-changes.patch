@@ -1,0 +1,1069 @@
+diff --git a/hw/arm/ipod_touch_2g.c b/hw/arm/ipod_touch_2g.c
+index b2b11ca..5a9eca2 100644
+--- a/hw/arm/ipod_touch_2g.c
++++ b/hw/arm/ipod_touch_2g.c
+@@ -179,6 +179,18 @@ static void ipod_touch_set_nand_path(Object *obj, const char *value, Error **err
+     g_strlcpy(nms->nand_path, value, sizeof(nms->nand_path));
+ }
+ 
++static char *ipod_touch_get_nand_changes_path(Object *obj, Error **errp)
++{
++    return g_strdup(IPOD_TOUCH_MACHINE(obj)->nand_changes_path);
++}
++
++static void ipod_touch_set_nand_changes_path(Object *obj, const char *value, Error **errp)
++{
++    IPodTouchMachineState *nms = IPOD_TOUCH_MACHINE(obj);
++
++    g_strlcpy(nms->nand_changes_path, value, sizeof(nms->nand_changes_path));
++}
++
+ static void ipod_touch_instance_init(Object *obj)
+ {
+     object_property_add_str(obj, "bootrom", ipod_touch_get_bootrom_path, ipod_touch_set_bootrom_path);
+@@ -189,6 +201,11 @@ static void ipod_touch_instance_init(Object *obj)
+ 
+     object_property_add_str(obj, "nand", ipod_touch_get_nand_path, ipod_touch_set_nand_path);
+     object_property_set_description(obj, "nand", "Path to the NAND files");
++
++    object_property_add_str(obj, "nand-changes", ipod_touch_get_nand_changes_path,
++                            ipod_touch_set_nand_changes_path);
++    object_property_set_description(obj, "nand-changes",
++                                    "File that keeps what the guest writes to the NAND");
+ }
+ 
+ static inline qemu_irq s5l8900_get_irq(IPodTouchMachineState *s, int n)
+@@ -520,6 +537,7 @@ static void ipod_touch_machine_init(MachineState *machine)
+     dev = qdev_new("ipodtouch.fmss");
+     IPodTouchFMSSState *fmss_state = IPOD_TOUCH_FMSS(dev);
+     fmss_state->nand_path = nms->nand_path;
++    fmss_state->nand_changes_path = nms->nand_changes_path;
+     nms->fmss_state = fmss_state;
+     busdev = SYS_BUS_DEVICE(dev);
+     memory_region_add_subregion(sysmem, FMSS_MEM_BASE, &fmss_state->iomem);
+diff --git a/hw/arm/ipod_touch_fmss.c b/hw/arm/ipod_touch_fmss.c
+index 891b1e2..74451f3 100644
+--- a/hw/arm/ipod_touch_fmss.c
++++ b/hw/arm/ipod_touch_fmss.c
+@@ -1,160 +1,273 @@
++/*
++ * The flash controller of the S5L8720
++ *
++ * The controller runs small programs, "sequences", which the guest provides
++ * together with their parameters. There are only a few of them, so instead of
++ * interpreting them, find out what each one is for and do the same.
++ */
++#include "qemu/osdep.h"
+ #include "hw/arm/ipod_touch_fmss.h"
++#include "hw/irq.h"
++#include "qapi/error.h"
++#include "qemu/log.h"
++#include "exec/cpu-common.h"
+ 
+-uint64_t temp_storage[512];
++#define CHIP_ID             0xb614d5ad
++#define MAX_CHIP_IDS        8
++#define MAX_PAGES           4096
++#define HALF_PAGE           (NAND_BYTES_PER_PAGE / 2)
++#define BYTES_PER_RAW_SPARE 128
+ 
+-static uint8_t find_bit_index(uint8_t num) {
+-    int index = 0;
+-    while (num > 1) {
+-        num >>= 1;
+-        index++;
++/* An instruction and its operand */
++#define MAX_SEQUENCE        256
++#define INSN_SET_FMCMD      0x01000008
++#define NAND_CMD_ERASE      0x60
++#define NAND_CMD_READ_ID    0x90
++
++typedef enum {
++    SEQUENCE_OTHER,
++    SEQUENCE_ERASE,
++    SEQUENCE_READ_ID,
++} SequenceType;
++
++static uint32_t read_word(uint32_t addr, uint32_t index)
++{
++    uint32_t value = 0;
++
++    cpu_physical_memory_read(addr + index * sizeof(value), &value, sizeof(value));
++    return le32_to_cpu(value);
++}
++
++/* Recognizes a sequence by the first command that it always sends to the flash */
++static SequenceType identify_sequence(uint32_t addr)
++{
++    int i;
++
++    for (i = 0; i < MAX_SEQUENCE; i++) {
++        uint32_t insn = read_word(addr, i * 2);
++        uint32_t operand = read_word(addr, i * 2 + 1);
++
++        if (insn == 0 && operand == 0) {
++            break;
++        } else if (insn == INSN_SET_FMCMD && operand == NAND_CMD_ERASE) {
++            return SEQUENCE_ERASE;
++        } else if (insn == INSN_SET_FMCMD && operand == NAND_CMD_READ_ID) {
++            return SEQUENCE_READ_ID;
++        }
+     }
+-    return index;
++    return SEQUENCE_OTHER;
+ }
+ 
+-static void write_chip_info(IPodTouchFMSSState *s)
++/* Turns a chip select mask with one bit set into the number of the chip */
++static bool check_address(uint32_t select, uint32_t page, unsigned *cs)
+ {
+-    uint32_t chipid[] = { 0xb614d5ad, 0xb614d5ad, 0xb614d5ad, 0xb614d5ad };
+-    cpu_physical_memory_write(s->reg_cinfo_target_addr, &chipid, 0x10);
++    *cs = ctz32(select);
++    if (!is_power_of_2(select) || *cs >= NAND_NUM_CS || page >= NAND_PAGES_PER_CS) {
++        qemu_log_mask(LOG_GUEST_ERROR, "fmss: no page %u with chip select 0x%x\n", page, select);
++        return false;
++    }
++    return true;
+ }
+ 
+-static void dump_registers(IPodTouchFMSSState *s) {
+-    printf("FMSS_PAGES_IN_ADDR: 0x%08x\n", s->reg_pages_in_addr);
+-    printf("FMSS_CS_BUF_ADDR: 0x%08x\n", s->reg_cs_buf_addr);
+-    printf("FMSS_NUM_PAGES: 0x%08x\n", s->reg_num_pages);
++static void read_chip_ids(IPodTouchFMSSState *s)
++{
++    uint32_t ids[MAX_CHIP_IDS] = { 0 };
++    int i;
++
++    for (i = 0; i < NAND_NUM_CS; i++) {
++        ids[i] = cpu_to_le32(CHIP_ID);
++    }
++    cpu_physical_memory_write(s->genr[GENR_CHIP_IDS], ids, sizeof(ids));
+ }
+ 
+-static void read_nand_pages(IPodTouchFMSSState *s)
++static uint32_t read_pages(IPodTouchFMSSState *s)
+ {
+-    // boot args
+-    const char *boot_args = "kextlog=0xfff debug=0x8 cpus=1 rd=disk0s1 serial=1 pmu-debug=0x1 io=0xffff8fff debug-usb=0xffffffff amfi_allow_any_signature=1 -v zalloc_debug"; // if not const then overwritten
+-    cpu_physical_memory_write(0x0ff2a584, boot_args, strlen(boot_args));
++    uint32_t count = s->genr[GENR_NUM_PAGES];
++    uint8_t data[NAND_BYTES_PER_PAGE], meta[NAND_BYTES_PER_META];
++    bool all_clean = true;
++    uint32_t i;
++    unsigned cs;
++
++    if (count > MAX_PAGES) {
++        qemu_log_mask(LOG_GUEST_ERROR, "fmss: read of %u pages\n", count);
++        return RESULT_FAILED;
++    }
++    for (i = 0; i < count; i++) {
++        uint32_t page = read_word(s->genr[GENR_PAGES], i);
+ 
+-    // patch iBoot - we want to inject the bluetooth MAC address which is located as sub-node of uart1 and not uart3 in the device tree...
+-    const char *chr = "arm-io/uart1/bluetooth";
+-    cpu_physical_memory_write(0x0ff2206c, chr, strlen(chr));
+-
+-    int page_out_buf_ind = 0;
+-    //dump_registers(s);
+-    //printf("Start CMD...\n");
+-    for(int page_ind = 0; page_ind < s->reg_num_pages; page_ind++) {
+-        uint32_t page_nr = 0;
+-        uint32_t page_out_addr = 0;
+-        uint32_t cs = 0;
+-        cpu_physical_memory_read(s->reg_pages_in_addr + (page_ind * sizeof(uint32_t)), &page_nr, sizeof(uint32_t));
+-        cpu_physical_memory_read(s->reg_cs_buf_addr + (page_ind * sizeof(uint32_t)), &cs, sizeof(uint32_t));
+-        uint32_t og_cs = cs;
+-        cs = find_bit_index(cs);
+-
+-        if(cs > 3) {
+-            printf("CS %d invalid! (original CS: %d, reading page %d)\n", cs, og_cs, page_nr);
+-            //dump_registers(s);
+-            hw_error("CS %d invalid!", cs);
++        if (!check_address(read_word(s->genr[GENR_CHIP_SELECTS], i), page, &cs)) {
++            return RESULT_FAILED;
++        }
++        if (ipod_touch_nand_read(&s->nand, cs, page, data, meta)) {
++            all_clean = false;
+         }
++        cpu_physical_memory_write(read_word(s->genr[GENR_BUFFERS], i * 2), data, HALF_PAGE);
++        cpu_physical_memory_write(read_word(s->genr[GENR_BUFFERS], i * 2 + 1),
++                                  data + HALF_PAGE, HALF_PAGE);
++        cpu_physical_memory_write(s->genr[GENR_META] + i * NAND_BYTES_PER_META,
++                                  meta, NAND_BYTES_PER_META);
++    }
++    return all_clean ? RESULT_CLEAN : RESULT_CORRECTED_BITS(0);
++}
++
++/* Reads one page without error correction, to check if it is clean */
++static uint32_t read_raw_page(IPodTouchFMSSState *s)
++{
++    uint8_t data[NAND_BYTES_PER_PAGE], spare[BYTES_PER_RAW_SPARE];
++    uint32_t page = read_word(s->genr[GENR_PAGES], 0);
++    unsigned cs;
++
++    if (!check_address(read_word(s->genr[GENR_CHIP_SELECTS], 0), page, &cs)) {
++        return RESULT_FAILED;
++    }
++    memset(spare, 0xff, sizeof(spare));
++    ipod_touch_nand_read(&s->nand, cs, page, data, spare);
++    cpu_physical_memory_write(read_word(s->genr[GENR_BUFFERS], 0), data, sizeof(data));
++    cpu_physical_memory_write(read_word(s->genr[GENR_BUFFERS], 1), spare, sizeof(spare));
++    return RESULT_CORRECTED_BITS(0);
++}
+ 
+-        // prepare the page
+-        char filename[200];
+-        sprintf(filename, "%s/cs%d/%d.page", s->nand_path, cs, page_nr);
+-        struct stat st = {0};
+-        if (stat(filename, &st) == -1) {
+-            // page storage does not exist - initialize an empty buffer
+-            memset(s->page_buffer, 0, NAND_BYTES_PER_PAGE);
+-            memset(s->page_spare_buffer, 0, NAND_BYTES_PER_SPARE);
+-
+-            uint32_t *buf_cst = (uint32_t *) s->page_spare_buffer;
+-            buf_cst[2] = 0x00FF00FF;
++/*
++ * The commands are pairs of a word with the chip select mask in its lowest byte
++ * and NAND commands in the others, and the page to write. A zero ends them.
++ */
++static uint32_t write_pages(IPodTouchFMSSState *s)
++{
++    uint8_t data[NAND_BYTES_PER_PAGE], meta[NAND_BYTES_PER_META];
++    uint32_t command, page, i;
++    unsigned cs;
++
++    for (i = 0; i < MAX_PAGES; i++) {
++        command = read_word(s->genr[GENR_CHIP_SELECTS], i * 2);
++        if (command == 0) {
++            break;
++        }
++        page = read_word(s->genr[GENR_CHIP_SELECTS], i * 2 + 1);
++        if (!check_address(command & 0xff, page, &cs)) {
++            return RESULT_FAILED;
+         }
+-        else {
+-            FILE *f = fopen(filename, "rb");
+-            if (f == NULL) { hw_error("Unable to read file!"); }
+-            fread(s->page_buffer, sizeof(char), NAND_BYTES_PER_PAGE, f);
+-            fread(s->page_spare_buffer, sizeof(char), NAND_BYTES_PER_SPARE, f);
+-            fclose(f);
++        cpu_physical_memory_read(read_word(s->genr[GENR_BUFFERS], i * 2), data, HALF_PAGE);
++        cpu_physical_memory_read(read_word(s->genr[GENR_BUFFERS], i * 2 + 1),
++                                 data + HALF_PAGE, HALF_PAGE);
++        cpu_physical_memory_read(s->genr[GENR_META] + i * NAND_BYTES_PER_META,
++                                 meta, NAND_BYTES_PER_META);
++        if (!ipod_touch_nand_program(&s->nand, cs, page, data, meta)) {
++            return RESULT_FAILED;
+         }
++    }
++    return RESULT_CORRECTED_BITS(0);
++}
++
++static uint32_t erase_blocks(IPodTouchFMSSState *s)
++{
++    uint32_t count = MIN(s->genr[GENR_NUM_PAGES], NAND_BLOCKS_PER_CS);
++    uint32_t i;
++    unsigned cs;
+ 
+-        // we write away the page in two parts, 2048 bytes first and then the other 2048 bytes.
+-        int write_buf_size = NAND_BYTES_PER_PAGE / 2;
+-        for(int i = 0; i < 2; i++) {
+-            cpu_physical_memory_read(s->reg_pages_out_addr + (page_out_buf_ind * sizeof(uint32_t)), &page_out_addr, sizeof(uint32_t));
+-            cpu_physical_memory_write(page_out_addr, s->page_buffer + i * write_buf_size, write_buf_size);
+-            //printf("Will read page %d @ cs %d into address 0x%08x and spare into address 0x%08x\n", page_nr, cs, page_out_addr, s->reg_page_spare_out_addr);
+-            page_out_buf_ind++;
++    for (i = 0; i < count; i++) {
++        uint32_t page = read_word(s->genr[GENR_PAGES], i);
+ 
++        if (!check_address(read_word(s->genr[GENR_CHIP_SELECTS], i), page, &cs)) {
++            return RESULT_FAILED;
+         }
++        ipod_touch_nand_erase(&s->nand, cs, page);
++    }
++    return RESULT_CORRECTED_BITS(0);
++}
+ 
+-        // finally, write the spare
+-        cpu_physical_memory_write(s->reg_page_spare_out_addr + page_ind * 0xc, s->page_spare_buffer, NAND_BYTES_PER_SPARE);
++static void run_sequence(IPodTouchFMSSState *s)
++{
++    switch (identify_sequence(s->sequence)) {
++    case SEQUENCE_ERASE:
++        s->result = erase_blocks(s);
++        break;
++    case SEQUENCE_READ_ID:
++        read_chip_ids(s);
++        s->result = 0;
++        break;
++    default:
++        if (s->operation_set && s->genr[GENR_OPERATION] == OPERATION_READ) {
++            s->result = read_pages(s);
++        } else if (s->operation_set && s->genr[GENR_OPERATION] == OPERATION_WRITE) {
++            s->result = write_pages(s);
++        } else if (s->genr[GENR_NUM_PAGES] == 1) {
++            s->result = read_raw_page(s);
++        } else {
++            s->result = 0; /* resetting the chips */
++        }
++        break;
+     }
++    /* None of the sequences leave parameters behind for the next one */
++    s->operation_set = false;
++    s->genr[GENR_NUM_PAGES] = 0;
++    s->irq_status = CSIRQ_DONE;
++}
++
++/* The changes to iBoot, which stays in memory at a fixed address */
++static void patch_iboot(void)
++{
++    static const char boot_args[] = "kextlog=0xfff debug=0x8 cpus=1 rd=disk0s1 serial=1 pmu-debug=0x1 io=0xffff8fff debug-usb=0xffffffff amfi_allow_any_signature=1 -v zalloc_debug";
++    /* The bluetooth MAC address belongs to uart1 and not uart3 in this device tree */
++    static const char bluetooth_node[] = "arm-io/uart1/bluetooth";
++
++    cpu_physical_memory_write(0x0ff2a584, boot_args, strlen(boot_args));
++    cpu_physical_memory_write(0x0ff2206c, bluetooth_node, strlen(bluetooth_node));
+ }
+ 
+ static uint64_t ipod_touch_fmss_read(void *opaque, hwaddr addr, unsigned size)
+ {
+-    //fprintf(stderr, "%s: read from location 0x%08lx\n", __func__, addr);
+-
+-    IPodTouchFMSSState *s = (IPodTouchFMSSState *)opaque;
+-    switch(addr)
+-    {
+-        case FMSS__CS_BUF_RST_OK:
+-            return 0x1;
+-        case FMSS__CS_IRQ:
+-            return s->reg_cs_irq_bit;
+-        case FMSS__CS_IRQMASK:
+-            return 0x1;
+-        case FMSS__FMCTRL1:
+-            return (0x1 << 30);
+-        case 0xD00:
+-            return 42;
+-	case 0x00000C30:
+-	    return 0x1;
+-        default:
+-            printf("%s: read invalid location 0x%08x.\n", __func__, addr);
+-            break;
++    IPodTouchFMSSState *s = opaque;
++
++    switch (addr) {
++    case FMSS_FMCTRL1:
++        return FMCTRL1_IDLE;
++    case FMSS_CSIRQ:
++        return s->irq_status;
++    case FMSS_CSIRQMASK:
++        return 1;
++    case FMSS_CSRESULT:
++        return s->result;
++    case FMSS_CSBUFRSTOK:
++        return 1;
++    case FMSS_CSGENR0:
++        return 42; /* whatever this is, iBoot wants it */
++    default:
++        qemu_log_mask(LOG_UNIMP, "fmss: read of 0x%03x\n", (unsigned)addr);
++        return 0;
+     }
+-    return 0;
+ }
+ 
+ static void ipod_touch_fmss_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+ {
+-    IPodTouchFMSSState *s = (IPodTouchFMSSState *)opaque;
+-    //printf("%s: writing 0x%08lx to 0x%08lx\n", __func__, val, addr);
++    IPodTouchFMSSState *s = opaque;
+ 
+-    switch(addr) {
+-        case 0xC00:
+-            if(val == 0x0000ffb5) { s->reg_cs_irq_bit = 1; } // TODO ugly and hard-coded
+-            if(val == 0xfff5) { s->reg_cs_irq_bit = 1; qemu_set_irq(s->irq, 1); }
+-            break;
+-        case FMSS__CS_IRQ:
+-            s->reg_cs_irq_bit = 0;
+-            qemu_set_irq(s->irq, 0);
+-            break;
+-        case FMSS_CINFO_TARGET_ADDR:
+-            s->reg_cinfo_target_addr = val;
+-            write_chip_info(s);
+-            break;
+-        case FMSS_PAGES_IN_ADDR:
+-            s->reg_pages_in_addr = val;
+-            break;
+-        case FMSS_CS_BUF_ADDR:
+-            s->reg_cs_buf_addr = val;
+-            break;
+-        case FMSS_NUM_PAGES:
+-            s->reg_num_pages = val;
+-            break;
+-        case FMSS_PAGE_SPARE_OUT_ADDR:
+-            s->reg_page_spare_out_addr = val;
+-            break;
+-        case FMSS_PAGES_OUT_ADDR:
+-            s->reg_pages_out_addr = val;
+-            break;
+-        case FMSS_CSGENRC:
+-            s->reg_csgenrc = val;
+-            break;
+-        case 0xD38:
+-            if(s->reg_csgenrc == 0xa01) { read_nand_pages(s); }
+-            else { /*printf("NAND write %ld addr %ld\n", val, addr); temp_storage[addr] = val;*//*cpu_physical_memory_write(addr, val, sizeof(val)); */}
+-            break;
+-        default:
+-	        //printf("%s unknown write %lx to %lx\n", __func__, val, addr);
+-            break;
++    switch (addr) {
++    case FMSS_CSCTRL:
++        if (val == CSCTRL_RUN_IBOOT) {
++            /* Not later than this, as the kernel uses the memory for something else */
++            patch_iboot();
++            run_sequence(s);
++        } else if (val == CSCTRL_RUN_KERNEL) {
++            run_sequence(s);
++            qemu_set_irq(s->irq, 1);
++        }
++        break;
++    case FMSS_CSBASEADDR:
++        s->sequence = val;
++        break;
++    case FMSS_CSIRQ:
++        s->irq_status = 0;
++        qemu_set_irq(s->irq, 0);
++        break;
++    case FMSS_CSGENR0 ... FMSS_CSGENR0 + FMSS_NUM_CSGENR * 4 - 1:
++        s->genr[(addr - FMSS_CSGENR0) / 4] = val;
++        if ((addr - FMSS_CSGENR0) / 4 == GENR_OPERATION) {
++            s->operation_set = true;
++        }
++        break;
++    default:
++        /* bus timing and the like */
++        break;
+     }
+ }
+ 
+@@ -164,23 +277,33 @@ static const MemoryRegionOps fmss_ops = {
+     .endianness = DEVICE_NATIVE_ENDIAN,
+ };
+ 
++static void ipod_touch_fmss_reset(DeviceState *dev)
++{
++    IPodTouchFMSSState *s = IPOD_TOUCH_FMSS(dev);
++
++    s->sequence = 0;
++    s->irq_status = 0;
++    s->result = 0;
++    s->operation_set = false;
++    memset(s->genr, 0, sizeof(s->genr));
++    ipod_touch_nand_reset(&s->nand);
++}
++
+ static void ipod_touch_fmss_realize(DeviceState *dev, Error **errp)
+ {
+-    
++    IPodTouchFMSSState *s = IPOD_TOUCH_FMSS(dev);
++
++    ipod_touch_nand_open(&s->nand, s->nand_path, s->nand_changes_path, errp);
+ }
+ 
+ static void ipod_touch_fmss_init(Object *obj)
+ {
+     SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
+-    DeviceState *dev = DEVICE(sbd);
+-    IPodTouchFMSSState *s = IPOD_TOUCH_FMSS(dev);
++    IPodTouchFMSSState *s = IPOD_TOUCH_FMSS(obj);
+ 
+     memory_region_init_io(&s->iomem, obj, &fmss_ops, s, "fmss", 0xF00);
+     sysbus_init_mmio(sbd, &s->iomem);
+     sysbus_init_irq(sbd, &s->irq);
+-
+-    s->page_buffer = (uint8_t *)malloc(NAND_BYTES_PER_PAGE);
+-    s->page_spare_buffer = (uint8_t *)malloc(NAND_BYTES_PER_SPARE);
+ }
+ 
+ static void ipod_touch_fmss_class_init(ObjectClass *klass, void *data)
+@@ -188,6 +311,7 @@ static void ipod_touch_fmss_class_init(ObjectClass *klass, void *data)
+     DeviceClass *dc = DEVICE_CLASS(klass);
+ 
+     dc->realize = ipod_touch_fmss_realize;
++    dc->reset = ipod_touch_fmss_reset;
+ }
+ 
+ static const TypeInfo ipod_touch_fmss_info = {
+diff --git a/hw/arm/ipod_touch_nand.c b/hw/arm/ipod_touch_nand.c
+new file mode 100644
+index 0000000..3c9ff9f
+--- /dev/null
++++ b/hw/arm/ipod_touch_nand.c
+@@ -0,0 +1,405 @@
++/*
++ * The flash chips of the iPod Touch 2G
++ *
++ * The user provides an image, a folder with one file per page, which is never
++ * written to. It is not a dump of a real device but generated from a file system,
++ * and its translation tables only do for reading: they say that logical block n
++ * is in virtual block n + 1, even though the driver takes virtual blocks 1 to 22
++ * for its own tables and as free space. So present the image to the guest with
++ * all of the logical blocks moved up by 22 virtual blocks, as on a device.
++ *
++ * The generated tables also always say that the device was shut down properly.
++ * Whatever happened, the guest starts from them. To keep what the guest wrote,
++ * save the pages by their logical number, which the driver stores with each page,
++ * and show them in their original places the next time. This makes everything else
++ * that the driver keeps track of unnecessary, and makes it safe to kill the
++ * emulator at any time. The file with the changes contains:
++ *
++ *   magic            8 bytes, followed by zeros up to 4096 bytes
++ *   table            one 32-bit little-endian entry per logical page:
++ *                    0 if it did not change, or else the number of its slot + 1
++ *   slots            4096 bytes each
++ *
++ * New data goes to an unused slot before the table refers to it.
++ */
++#include "qemu/osdep.h"
++#include "qemu/bitmap.h"
++#include "qemu/bswap.h"
++#include "qemu/error-report.h"
++#include "qapi/error.h"
++#include "hw/arm/ipod_touch_nand.h"
++
++/* A virtual block consists of two blocks of each chip */
++#define PAGES_PER_VBLOCK     (NAND_NUM_CS * 2 * NAND_PAGES_PER_BLOCK)
++#define NUM_VBLOCKS          (NAND_BLOCKS_PER_CS / 2)
++#define NUM_PAGES            (NUM_VBLOCKS * PAGES_PER_VBLOCK)
++#define FIRST_IMAGE_VBLOCK   1
++#define FIRST_DATA_VBLOCK    23
++#define VBLOCK_SHIFT         (FIRST_DATA_VBLOCK - FIRST_IMAGE_VBLOCK)
++/* The last one identifies the format and is not part of the translation */
++#define LAST_DATA_VBLOCK     (NUM_VBLOCKS - 2)
++
++/* Pages in virtual block 0 of the image */
++#define FIRST_MAP_PAGE       5
++#define NUM_MAP_PAGES        18
++#define CONTEXT_PAGE         (PAGES_PER_VBLOCK - 1)
++
++/* What the driver stores with a page */
++#define META_LOGICAL_PAGE    0
++#define META_TYPE            9
++#define   TYPE_CONTEXT           0x43
++#define   TYPE_DATA              0x40
++#define   TYPE_DATA_LAST         0x41
++
++#define HEADER_SIZE          4096
++#define TABLE_SIZE           (NUM_PAGES * sizeof(uint32_t))
++#define SLOTS_OFFSET         (HEADER_SIZE + TABLE_SIZE)
++
++static const char magic[8] = "iPodNAN1";
++
++typedef enum {
++    PAGE_ORIGINAL, /* not touched since the guest started */
++    PAGE_CLEAN,
++    PAGE_DATA,     /* the current contents of a logical page */
++    PAGE_OTHER,    /* a page that is not saved */
++} PageState;
++
++struct IPodTouchNANDBlock {
++    uint8_t state[NAND_PAGES_PER_BLOCK];
++    uint8_t meta[NAND_PAGES_PER_BLOCK][NAND_BYTES_PER_META];
++    uint8_t *other[NAND_PAGES_PER_BLOCK];
++};
++
++static bool read_at(int fd, void *buf, size_t size, off_t offset)
++{
++    uint8_t *p = buf;
++
++    while (size) {
++        ssize_t n = pread(fd, p, size, offset);
++
++        if (n < 0 && errno == EINTR) {
++            continue;
++        }
++        if (n <= 0) {
++            return false;
++        }
++        p += n;
++        offset += n;
++        size -= n;
++    }
++    return true;
++}
++
++static bool write_at(int fd, const void *buf, size_t size, off_t offset)
++{
++    const uint8_t *p = buf;
++
++    while (size) {
++        ssize_t n = pwrite(fd, p, size, offset);
++
++        if (n < 0 && errno == EINTR) {
++            continue;
++        }
++        if (n <= 0) {
++            return false;
++        }
++        p += n;
++        offset += n;
++        size -= n;
++    }
++    return true;
++}
++
++static off_t slot_offset(uint32_t slot)
++{
++    return SLOTS_OFFSET + (off_t)slot * NAND_BYTES_PER_PAGE;
++}
++
++/* The pages of a virtual block alternate between the chips, then the two blocks */
++static uint32_t virtual_page(unsigned cs, uint32_t page)
++{
++    uint32_t block = page / NAND_PAGES_PER_BLOCK;
++
++    return block / 2 * PAGES_PER_VBLOCK +
++           (page % NAND_PAGES_PER_BLOCK * 2 + block % 2) * NAND_NUM_CS + cs;
++}
++
++/* Reads a page of the image by its virtual number */
++static bool read_image(IPodTouchNAND *nand, uint32_t vpage, uint8_t *data, uint8_t *meta)
++{
++    uint32_t offset = vpage % PAGES_PER_VBLOCK / NAND_NUM_CS;
++    uint32_t page = (vpage / PAGES_PER_VBLOCK * 2 + offset % 2) * NAND_PAGES_PER_BLOCK +
++                    offset / 2;
++    g_autofree char *path = g_strdup_printf("%s/cs%u/%u.page", nand->path,
++                                            vpage % NAND_NUM_CS, page);
++    int fd = qemu_open_old(path, O_RDONLY);
++    bool ok;
++
++    if (fd < 0) {
++        return false;
++    }
++    ok = read_at(fd, data, NAND_BYTES_PER_PAGE, 0) &&
++         read_at(fd, meta, NAND_BYTES_PER_META, NAND_BYTES_PER_PAGE);
++    close(fd);
++    if (!ok) {
++        error_report("could not read %s", path);
++    }
++    return ok;
++}
++
++/* Checks for the translation tables which the comment above describes */
++static bool check_image(IPodTouchNAND *nand)
++{
++    uint8_t data[NAND_BYTES_PER_PAGE], meta[NAND_BYTES_PER_META];
++    int i;
++
++    if (!read_image(nand, CONTEXT_PAGE, data, meta) || meta[META_TYPE] != TYPE_CONTEXT ||
++        !read_image(nand, FIRST_MAP_PAGE, data, meta)) {
++        return false;
++    }
++    for (i = 0; i < NAND_BYTES_PER_PAGE / 2; i++) {
++        if (lduw_le_p(data + i * 2) != FIRST_IMAGE_VBLOCK + i) {
++            return false;
++        }
++    }
++    return true;
++}
++
++/* Reads a page as it was when the guest started */
++static bool read_original(IPodTouchNAND *nand, uint32_t vpage, uint8_t *data, uint8_t *meta)
++{
++    uint32_t vblock = vpage / PAGES_PER_VBLOCK;
++    uint32_t lpage, i;
++
++    if (vblock == 0) {
++        if (!read_image(nand, vpage, data, meta)) {
++            return false;
++        }
++        if (vpage >= FIRST_MAP_PAGE && vpage < FIRST_MAP_PAGE + NUM_MAP_PAGES) {
++            for (i = 0; i < NAND_BYTES_PER_PAGE; i += 2) {
++                stw_le_p(data + i, lduw_le_p(data + i) + VBLOCK_SHIFT);
++            }
++        }
++        return true;
++    } else if (vblock < FIRST_DATA_VBLOCK) {
++        return false;
++    } else if (vblock > LAST_DATA_VBLOCK) {
++        return read_image(nand, vpage, data, meta);
++    }
++
++    lpage = vpage - FIRST_DATA_VBLOCK * PAGES_PER_VBLOCK;
++    if (nand->saved[lpage]) {
++        memset(meta, 0xff, NAND_BYTES_PER_META);
++        stl_le_p(meta + META_LOGICAL_PAGE, lpage);
++        stl_le_p(meta + 4, 0);
++        meta[META_TYPE] = TYPE_DATA;
++        return read_at(nand->changes_fd, data, NAND_BYTES_PER_PAGE,
++                       slot_offset(nand->saved[lpage] - 1));
++    }
++    return read_image(nand, vpage - VBLOCK_SHIFT * PAGES_PER_VBLOCK, data, meta);
++}
++
++static bool save_page(IPodTouchNAND *nand, uint32_t lpage, const uint8_t *data)
++{
++    bool reuse = nand->free_slots->len > 0;
++    uint32_t slot = nand->num_slots, old = nand->saved[lpage], entry;
++
++    if (reuse) {
++        slot = g_array_index(nand->free_slots, uint32_t, nand->free_slots->len - 1);
++    }
++    entry = cpu_to_le32(slot + 1);
++    if (!write_at(nand->changes_fd, data, NAND_BYTES_PER_PAGE, slot_offset(slot)) ||
++        !write_at(nand->changes_fd, &entry, sizeof(entry),
++                  HEADER_SIZE + (off_t)lpage * sizeof(entry))) {
++        error_report_once("could not save a change to the NAND: %s", strerror(errno));
++        return false;
++    }
++    if (reuse) {
++        g_array_set_size(nand->free_slots, nand->free_slots->len - 1);
++    } else {
++        nand->num_slots++;
++    }
++    nand->saved[lpage] = slot + 1;
++    if (old) {
++        old--;
++        g_array_append_val(nand->free_slots, old);
++    }
++    return true;
++}
++
++/* Reads the table and finds out which slots it does not use */
++static bool load_changes(IPodTouchNAND *nand, off_t size)
++{
++    g_autofree unsigned long *used = NULL;
++    char header[sizeof(magic)];
++    uint32_t i, entry;
++
++    if (!read_at(nand->changes_fd, header, sizeof(header), 0) ||
++        memcmp(header, magic, sizeof(magic)) ||
++        !read_at(nand->changes_fd, nand->saved, TABLE_SIZE, HEADER_SIZE)) {
++        return false;
++    }
++    nand->num_slots = (size - SLOTS_OFFSET) / NAND_BYTES_PER_PAGE;
++    used = bitmap_new(nand->num_slots + 1);
++    for (i = 0; i < NUM_PAGES; i++) {
++        entry = le32_to_cpu(nand->saved[i]);
++        nand->saved[i] = entry;
++        if (entry) {
++            if (entry > nand->num_slots || test_and_set_bit(entry - 1, used)) {
++                return false;
++            }
++        }
++    }
++    for (i = 0; i < nand->num_slots; i++) {
++        if (!test_bit(i, used)) {
++            g_array_append_val(nand->free_slots, i);
++        }
++    }
++    return true;
++}
++
++static int open_temporary(void)
++{
++    g_autofree char *path = NULL;
++    int fd = g_file_open_tmp("ipod-nand-XXXXXX", &path, NULL);
++
++    if (fd >= 0) {
++        unlink(path);
++    }
++    return fd;
++}
++
++bool ipod_touch_nand_open(IPodTouchNAND *nand, const char *path, const char *changes_path,
++                          Error **errp)
++{
++    struct stat st;
++
++    nand->path = g_strdup(path);
++    nand->blocks = g_new0(IPodTouchNANDBlock *, NAND_NUM_CS * NAND_BLOCKS_PER_CS);
++    nand->saved = g_new0(uint32_t, NUM_PAGES);
++    nand->free_slots = g_array_new(false, false, sizeof(uint32_t));
++    if (!check_image(nand)) {
++        error_setg(errp, "the NAND image in %s has an unknown layout", path);
++        return false;
++    }
++
++    if (changes_path && *changes_path) {
++        nand->changes_fd = qemu_open_old(changes_path, O_RDWR | O_CREAT, 0644);
++    } else {
++        changes_path = "a temporary file";
++        nand->changes_fd = open_temporary();
++    }
++    if (nand->changes_fd < 0 || fstat(nand->changes_fd, &st) < 0) {
++        error_setg_errno(errp, errno, "could not open %s for the NAND changes", changes_path);
++        return false;
++    }
++    if (st.st_size <= SLOTS_OFFSET) {
++        /* It is new, or possibly was not completely set up the last time */
++        st.st_size = SLOTS_OFFSET;
++        if (ftruncate(nand->changes_fd, SLOTS_OFFSET) < 0 ||
++            !write_at(nand->changes_fd, magic, sizeof(magic), 0)) {
++            error_setg_errno(errp, errno, "could not write the NAND changes to %s", changes_path);
++            return false;
++        }
++    }
++    if (!load_changes(nand, st.st_size)) {
++        error_setg(errp, "the NAND changes in %s are damaged", changes_path);
++        return false;
++    }
++    return true;
++}
++
++static void free_other(IPodTouchNANDBlock *block)
++{
++    int i;
++
++    for (i = 0; i < NAND_PAGES_PER_BLOCK; i++) {
++        g_clear_pointer(&block->other[i], g_free);
++    }
++}
++
++void ipod_touch_nand_reset(IPodTouchNAND *nand)
++{
++    int i;
++
++    for (i = 0; i < NAND_NUM_CS * NAND_BLOCKS_PER_CS; i++) {
++        if (nand->blocks[i]) {
++            free_other(nand->blocks[i]);
++            g_clear_pointer(&nand->blocks[i], g_free);
++        }
++    }
++}
++
++static IPodTouchNANDBlock **get_block(IPodTouchNAND *nand, unsigned cs, uint32_t page)
++{
++    return &nand->blocks[cs * NAND_BLOCKS_PER_CS + page / NAND_PAGES_PER_BLOCK];
++}
++
++bool ipod_touch_nand_read(IPodTouchNAND *nand, unsigned cs, uint32_t page,
++                          uint8_t *data, uint8_t *meta)
++{
++    IPodTouchNANDBlock *block = *get_block(nand, cs, page);
++    unsigned i = page % NAND_PAGES_PER_BLOCK;
++    bool ok = false;
++
++    if (!block || block->state[i] == PAGE_ORIGINAL) {
++        ok = read_original(nand, virtual_page(cs, page), data, meta);
++    } else if (block->state[i] != PAGE_CLEAN) {
++        memcpy(meta, block->meta[i], NAND_BYTES_PER_META);
++        if (block->state[i] == PAGE_OTHER) {
++            memcpy(data, block->other[i], NAND_BYTES_PER_PAGE);
++            ok = true;
++        } else {
++            uint32_t slot = nand->saved[ldl_le_p(meta + META_LOGICAL_PAGE)] - 1;
++
++            ok = read_at(nand->changes_fd, data, NAND_BYTES_PER_PAGE, slot_offset(slot));
++        }
++    }
++    if (!ok) {
++        memset(data, 0xff, NAND_BYTES_PER_PAGE);
++        memset(meta, 0xff, NAND_BYTES_PER_META);
++    }
++    return ok;
++}
++
++bool ipod_touch_nand_program(IPodTouchNAND *nand, unsigned cs, uint32_t page,
++                             const uint8_t *data, const uint8_t *meta)
++{
++    IPodTouchNANDBlock **entry = get_block(nand, cs, page), *block = *entry;
++    uint32_t lpage = ldl_le_p(meta + META_LOGICAL_PAGE);
++    unsigned i = page % NAND_PAGES_PER_BLOCK;
++
++    /*
++     * The driver adds its tables to virtual block 0 without erasing it. It thinks
++     * that they go after the generated ones, but they go over them. That is fine,
++     * as it only reads those when it starts.
++     */
++    if (!block) {
++        block = *entry = g_new0(IPodTouchNANDBlock, 1);
++    }
++
++    if ((meta[META_TYPE] == TYPE_DATA || meta[META_TYPE] == TYPE_DATA_LAST) &&
++        lpage < NUM_PAGES) {
++        if (!save_page(nand, lpage, data)) {
++            return false;
++        }
++        block->state[i] = PAGE_DATA;
++    } else {
++        g_free(block->other[i]);
++        block->other[i] = g_memdup2(data, NAND_BYTES_PER_PAGE);
++        block->state[i] = PAGE_OTHER;
++    }
++    memcpy(block->meta[i], meta, NAND_BYTES_PER_META);
++    return true;
++}
++
++void ipod_touch_nand_erase(IPodTouchNAND *nand, unsigned cs, uint32_t page)
++{
++    IPodTouchNANDBlock **entry = get_block(nand, cs, page);
++
++    if (!*entry) {
++        *entry = g_new0(IPodTouchNANDBlock, 1);
++    }
++    free_other(*entry);
++    memset((*entry)->state, PAGE_CLEAN, sizeof((*entry)->state));
++}
+diff --git a/hw/arm/meson.build b/hw/arm/meson.build
+index 1fcedf0..fae5c8b 100644
+--- a/hw/arm/meson.build
++++ b/hw/arm/meson.build
+@@ -65,7 +65,7 @@ arm_ss.add(when: 'CONFIG_ARM_SMMUV3', if_true: files('smmuv3.c'))
+ arm_ss.add(when: 'CONFIG_FSL_IMX6UL', if_true: files('fsl-imx6ul.c', 'mcimx6ul-evk.c'))
+ arm_ss.add(when: 'CONFIG_NRF51_SOC', if_true: files('nrf51_soc.c'))
+ arm_ss.add(when: 'CONFIG_XEN', if_true: files('xen_arm.c'))
+-arm_ss.add(when: 'CONFIG_IPOD_TOUCH_2G', if_true: files('ipod_touch_2g.c', 'ipod_touch_clock.c', 'ipod_touch_chipid.c', 'ipod_touch_gpio.c', 'ipod_touch_sysic.c', 'ipod_touch_timer.c', 'ipod_touch_usb_otg.c', 'ipod_touch_usb_phys.c', 'ipod_touch_spi.c', 'ipod_touch_nor_spi.c', 'ipod_touch_sha1.c', 'ipod_touch_aes.c', 'ipod_touch_pke.c', 'ipod_touch_pcf50633_pmu.c', 'ipod_touch_unknown1.c', 'ipod_touch_lcd.c', 'ipod_touch_mipi_dsi.c', 'ipod_touch_fmss.c', 'ipod_touch_mbx.c', 'ipod_touch_cd3272_mikey.c', 'ipod_touch_lis302dl.c', 'ipod_touch_multitouch.c', 'ipod_touch_scaler_csc.c', 'ipod_touch_sdio.c', 'ipod_touch_bcm4325.c', 'ipod_touch_tvout.c', 'ipod_touch_isl29003dl.c'))
++arm_ss.add(when: 'CONFIG_IPOD_TOUCH_2G', if_true: files('ipod_touch_2g.c', 'ipod_touch_clock.c', 'ipod_touch_chipid.c', 'ipod_touch_gpio.c', 'ipod_touch_sysic.c', 'ipod_touch_timer.c', 'ipod_touch_usb_otg.c', 'ipod_touch_usb_phys.c', 'ipod_touch_spi.c', 'ipod_touch_nor_spi.c', 'ipod_touch_sha1.c', 'ipod_touch_aes.c', 'ipod_touch_pke.c', 'ipod_touch_pcf50633_pmu.c', 'ipod_touch_unknown1.c', 'ipod_touch_lcd.c', 'ipod_touch_mipi_dsi.c', 'ipod_touch_fmss.c', 'ipod_touch_nand.c', 'ipod_touch_mbx.c', 'ipod_touch_cd3272_mikey.c', 'ipod_touch_lis302dl.c', 'ipod_touch_multitouch.c', 'ipod_touch_scaler_csc.c', 'ipod_touch_sdio.c', 'ipod_touch_bcm4325.c', 'ipod_touch_tvout.c', 'ipod_touch_isl29003dl.c'))
+ 
+ system_ss.add(when: 'CONFIG_ARM_SMMUV3', if_true: files('smmu-common.c'))
+ system_ss.add(when: 'CONFIG_EXYNOS4', if_true: files('exynos4_boards.c'))
+diff --git a/include/hw/arm/ipod_touch_2g.h b/include/hw/arm/ipod_touch_2g.h
+index 1546992..101426d 100644
+--- a/include/hw/arm/ipod_touch_2g.h
++++ b/include/hw/arm/ipod_touch_2g.h
+@@ -176,6 +176,7 @@ typedef struct {
+ 	char bootrom_path[1024];
+ 	char nor_path[1024];
+ 	char nand_path[1024];
++	char nand_changes_path[1024];
+ 	IT2G_CPREG_VAR_DEF(REG0);
+ 	IT2G_CPREG_VAR_DEF(REG1);
+ } IPodTouchMachineState;
+diff --git a/include/hw/arm/ipod_touch_fmss.h b/include/hw/arm/ipod_touch_fmss.h
+index 252465f..8c8a050 100644
+--- a/include/hw/arm/ipod_touch_fmss.h
++++ b/include/hw/arm/ipod_touch_fmss.h
+@@ -1,31 +1,40 @@
+ #ifndef IPOD_TOUCH_FMSS_H
+ #define IPOD_TOUCH_FMSS_H
+ 
+-#include <math.h>
+ #include "qemu/osdep.h"
+-#include "qemu/module.h"
+-#include "qemu/timer.h"
+ #include "hw/sysbus.h"
+-#include "hw/hw.h"
+-#include "hw/irq.h"
++#include "hw/arm/ipod_touch_nand.h"
+ 
+ #define TYPE_IPOD_TOUCH_FMSS                "ipodtouch.fmss"
+ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchFMSSState, IPOD_TOUCH_FMSS)
+ 
+-#define NAND_BYTES_PER_PAGE 4096
+-#define NAND_BYTES_PER_SPARE 64
+-
+-#define FMSS__FMCTRL1             0x4
+-#define FMSS__CS_IRQ              0xC0C
+-#define FMSS__CS_IRQMASK          0xC10
+-#define FMSS__CS_BUF_RST_OK       0xC64
+-#define FMSS_CINFO_TARGET_ADDR    0xD08
+-#define FMSS_PAGES_IN_ADDR        0xD0C
+-#define FMSS_CS_BUF_ADDR          0xD10
+-#define FMSS_NUM_PAGES            0xD18
+-#define FMSS_PAGE_SPARE_OUT_ADDR  0xD1C
+-#define FMSS_PAGES_OUT_ADDR       0xD20
+-#define FMSS_CSGENRC              0xD30
++#define FMSS_FMCTRL1        0x004
++#define   FMCTRL1_IDLE          (1 << 30)
++#define FMSS_CSCTRL         0xc00
++#define   CSCTRL_RUN_IBOOT      0xffb5
++#define   CSCTRL_RUN_KERNEL     0xfff5
++#define FMSS_CSBASEADDR     0xc04
++#define FMSS_CSIRQ          0xc0c
++#define   CSIRQ_DONE            (1 << 0)
++#define FMSS_CSIRQMASK      0xc10
++#define FMSS_CSRESULT       0xc30
++#define   RESULT_CORRECTED_BITS(n) (1 << (n))
++#define   RESULT_FAILED         (1 << 28)
++#define   RESULT_CLEAN          (1 << 29)
++#define FMSS_CSBUFRSTOK     0xc64
++
++/* The parameters for the sequence, which are up to the guest */
++#define FMSS_CSGENR0        0xd00
++#define FMSS_NUM_CSGENR     32
++#define   GENR_CHIP_IDS         (0x08 / 4)
++#define   GENR_PAGES            (0x0c / 4)
++#define   GENR_CHIP_SELECTS     (0x10 / 4)  /* or the commands for writing */
++#define   GENR_NUM_PAGES        (0x18 / 4)
++#define   GENR_META             (0x1c / 4)
++#define   GENR_BUFFERS          (0x20 / 4)
++#define   GENR_OPERATION        (0x30 / 4)
++#define     OPERATION_READ          0xa01
++#define     OPERATION_WRITE         0xa02
+ 
+ typedef struct IPodTouchFMSSState
+ {
+@@ -33,18 +42,15 @@ typedef struct IPodTouchFMSSState
+     MemoryRegion iomem;
+     qemu_irq irq;
+ 
+-    uint8_t *page_buffer;
+-    uint8_t *page_spare_buffer;
+-
+-    uint32_t reg_cs_irq_bit;
+-    uint32_t reg_cinfo_target_addr;
+-    uint32_t reg_pages_in_addr;
+-    uint32_t reg_cs_buf_addr;
+-    uint32_t reg_num_pages;
+-    uint32_t reg_page_spare_out_addr;
+-    uint32_t reg_pages_out_addr;
+-    uint32_t reg_csgenrc;
+-    char *nand_path;
++    const char *nand_path;
++    const char *nand_changes_path;
++    IPodTouchNAND nand;
++
++    uint32_t sequence;
++    uint32_t irq_status;
++    uint32_t result;
++    uint32_t genr[FMSS_NUM_CSGENR];
++    bool operation_set;
+ } IPodTouchFMSSState;
+ 
+-#endif
+\ No newline at end of file
++#endif
+diff --git a/include/hw/arm/ipod_touch_nand.h b/include/hw/arm/ipod_touch_nand.h
+new file mode 100644
+index 0000000..d6cf31b
+--- /dev/null
++++ b/include/hw/arm/ipod_touch_nand.h
+@@ -0,0 +1,39 @@
++#ifndef IPOD_TOUCH_NAND_H
++#define IPOD_TOUCH_NAND_H
++
++#include "qemu/osdep.h"
++
++#define NAND_NUM_CS            4
++#define NAND_BLOCKS_PER_CS     4096
++#define NAND_PAGES_PER_BLOCK   128
++#define NAND_PAGES_PER_CS      (NAND_BLOCKS_PER_CS * NAND_PAGES_PER_BLOCK)
++#define NAND_BYTES_PER_PAGE    4096
++/* What the controller stores with a page, apart from the error correction */
++#define NAND_BYTES_PER_META    12
++
++typedef struct IPodTouchNANDBlock IPodTouchNANDBlock;
++
++/* The contents of the flash chips, see ipod_touch_nand.c */
++typedef struct IPodTouchNAND {
++    char *path;
++    int changes_fd;
++    uint32_t *saved;             /* where the file has each logical page */
++    uint32_t num_slots;
++    GArray *free_slots;
++    IPodTouchNANDBlock **blocks; /* what the guest did to them since it started */
++} IPodTouchNAND;
++
++/* Without a path, the changes are lost when the emulator exits. */
++bool ipod_touch_nand_open(IPodTouchNAND *nand, const char *path, const char *changes_path,
++                          Error **errp);
++/* The guest starts again, from what it saved */
++void ipod_touch_nand_reset(IPodTouchNAND *nand);
++/* Returns false if the page is clean */
++bool ipod_touch_nand_read(IPodTouchNAND *nand, unsigned cs, uint32_t page,
++                          uint8_t *data, uint8_t *meta);
++bool ipod_touch_nand_program(IPodTouchNAND *nand, unsigned cs, uint32_t page,
++                             const uint8_t *data, const uint8_t *meta);
++/* Erases the block that contains the page */
++void ipod_touch_nand_erase(IPodTouchNAND *nand, unsigned cs, uint32_t page);
++
++#endif

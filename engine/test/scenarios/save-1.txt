@@ -1,0 +1,22 @@
+# Saving, part 1: turn off Auto-Brightness and join the Wi-Fi network, then quit
+# without shutting down. Run this with a new file for the changes.
+lit 60 60
+wait 4
+tap 0.5 0.68
+wait 2
+tap 0.88 0.55
+wait 4
+tap 0.5 0.45
+wait 3
+tap 0.8 0.3
+wait 2
+tap 0.13 0.085
+wait 2
+tap 0.5 0.2
+wait 6
+tap 0.5 0.39
+wait 12
+shot joined
+# The guest writes its files out every 30 seconds.
+wait 35
+quit

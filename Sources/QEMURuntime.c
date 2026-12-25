@@ -24,7 +24,7 @@ enum { QEMU_SHUTDOWN_CAUSE_HOST_QMP_QUIT = 2 };
 enum { ENGINE_STACK_SIZE = 8 * 1024 * 1024 };
 
 static atomic_int engine_state = QEMU_IOS_STATE_IDLE;
-static char machine_argument[3 * 1024];
+static char machine_argument[4 * 1024];
 static char log_argument[1024];
 
 /* ---- JIT ---- */
@@ -144,8 +144,9 @@ static int fail(char *buffer, size_t capacity, const char *message) {
 }
 
 int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *nor_path,
-                   const char *log_path, char *error_message, size_t error_capacity) {
-    if (!bootrom_path || !nand_path || !nor_path || !log_path) {
+                   const char *changes_path, const char *log_path,
+                   char *error_message, size_t error_capacity) {
+    if (!bootrom_path || !nand_path || !nor_path || !changes_path || !log_path) {
         return fail(error_message, error_capacity, "BootROM, NAND, and NOR paths are required.");
     }
     /* The machine exits the process on bad paths, so check them up front. */
@@ -160,15 +161,18 @@ int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *
         return fail(error_message, error_capacity,
                     "NAND must be an extracted folder; QEMU cannot boot a single NAND file.");
     }
-    if (strchr(bootrom_path, ',') || strchr(nand_path, ',') || strchr(nor_path, ',')) {
+    if (strchr(bootrom_path, ',') || strchr(nand_path, ',') || strchr(nor_path, ',') ||
+        strchr(changes_path, ',')) {
         return fail(error_message, error_capacity, "Image paths containing commas are not supported.");
     }
-    /* The NAND model builds page paths in a 200 byte buffer. */
-    if (strlen(nand_path) > 200 - sizeof("/cs0/4294967295.page")) {
-        return fail(error_message, error_capacity, "The NAND folder name is too long. Please shorten it.");
+    /* The machine keeps each path in a buffer of 1024 bytes. */
+    if (strlen(bootrom_path) >= 1024 || strlen(nand_path) >= 1024 || strlen(nor_path) >= 1024 ||
+        strlen(changes_path) >= 1024) {
+        return fail(error_message, error_capacity, "The firmware paths are too long.");
     }
-    if (snprintf(machine_argument, sizeof(machine_argument), "iPod-Touch,bootrom=%s,nand=%s,nor=%s",
-                 bootrom_path, nand_path, nor_path) >= (int)sizeof(machine_argument) ||
+    if (snprintf(machine_argument, sizeof(machine_argument),
+                 "iPod-Touch,bootrom=%s,nand=%s,nor=%s,nand-changes=%s",
+                 bootrom_path, nand_path, nor_path, changes_path) >= (int)sizeof(machine_argument) ||
         snprintf(log_argument, sizeof(log_argument), "%s", log_path) >= (int)sizeof(log_argument)) {
         return fail(error_message, error_capacity, "The firmware paths are too long.");
     }

@@ -35,8 +35,10 @@ typedef enum {
 qemu_ios_jit_status qemu_ios_jit_check(void);
 qemu_ios_engine_state qemu_ios_state(void);
 
+/* The images are not modified. What the guest saves goes to changes_path. */
 int qemu_ios_start(const char *bootrom_path, const char *nand_path, const char *nor_path,
-                   const char *log_path, char *error_message, size_t error_capacity);
+                   const char *changes_path, const char *log_path,
+                   char *error_message, size_t error_capacity);
 /* Asks the machine to stop; the state becomes FINISHED once it has. */
 void qemu_ios_request_stop(void);
 

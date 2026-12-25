@@ -2,7 +2,9 @@
 # Boot the iPod machine on Linux without a UI, driving it through the same
 # bridge that the app uses, and save screenshots.
 #
-# Usage: run-headless.sh <qemu-build-directory> <bootrom> <nor> <nand> <script> <output>
+# Usage: run-headless.sh <qemu-build-directory> <bootrom> <nor> <nand> <script> <output> [changes]
+#
+# What the guest saves is lost, unless a file to keep the changes in is given.
 #
 # The build directory must come from a source tree patched with
 # engine/prepare-source.sh and built with: ninja qemu-system-arm
@@ -14,6 +16,7 @@ BOOTROM="$(realpath "$2")" NOR="$(realpath "$3")" NAND="$(realpath "$4")"
 SCRIPT="$(realpath "$5")"
 mkdir -p "$6"
 OUTPUT="$(cd "$6" && pwd)"
+CHANGES="${7:+,nand-changes=$(realpath -m "${7:-.}")}"
 
 # Reuse QEMU's own link step with the harness in place of its main().
 cc -O2 -Wall -I"$HERE/../../Sources" -c "$HERE/headless-boot.c" -o "$OUTPUT/headless-boot.o"
@@ -24,7 +27,7 @@ LINK="${LINK/-o qemu-system-arm /-o $OUTPUT/headless-boot }"
 
 # The same arguments as Sources/QEMURuntime.c.
 "$OUTPUT/headless-boot" "$SCRIPT" "$OUTPUT" -- \
-  -M "iPod-Touch,bootrom=$BOOTROM,nand=$NAND,nor=$NOR" \
+  -M "iPod-Touch,bootrom=$BOOTROM,nand=$NAND,nor=$NOR$CHANGES" \
   -cpu max -m 128M -accel tcg,split-wx=on,tb-size=64 \
   -nic user,mac=00:23:32:6e:aa:10 \
   -display none -serial null -monitor none \
