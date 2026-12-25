@@ -23,7 +23,7 @@ TARGETS = ("qemu-system-arm-unsigned", "qemu-system-arm")
 # Static libraries from the iOS sysroot, then what the SDK provides.
 DEPENDENCIES = [
     "-lgio-2.0", "-lgobject-2.0", "-lgmodule-2.0", "-lglib-2.0",
-    "-lpixman-1", "-lcrypto", "-lucontext", "-lffi", "-lintl", "-liconv",
+    "-lslirp", "-lpixman-1", "-lcrypto", "-lucontext", "-lffi", "-lintl", "-liconv",
     "-lpcre2-8",
 ]
 SYSTEM = [

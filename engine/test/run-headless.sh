@@ -26,5 +26,6 @@ LINK="${LINK/-o qemu-system-arm /-o $OUTPUT/headless-boot }"
 "$OUTPUT/headless-boot" "$SCRIPT" "$OUTPUT" -- \
   -M "iPod-Touch,bootrom=$BOOTROM,nand=$NAND,nor=$NOR" \
   -cpu max -m 128M -accel tcg,split-wx=on,tb-size=64 \
+  -nic user,mac=00:23:32:6e:aa:10 \
   -display none -serial null -monitor none \
   -D "$OUTPUT/qemu.log" > "$OUTPUT/device-output.txt"

@@ -1,0 +1,45 @@
+# Wi-Fi: join the network "QEMU" in Settings and open http://10.0.2.2/ in Safari.
+# That is this computer, so something has to serve a page on 127.0.0.1:80, e.g.
+# python3 -m http.server 80 --bind 127.0.0.1
+lit 60 90
+wait 4
+tap 0.5 0.68
+wait 2
+tap 0.88 0.55
+wait 4
+tap 0.5 0.2
+wait 6
+shot networks
+tap 0.5 0.39
+wait 9
+shot joined
+press 0
+wait 4
+tap 0.13 0.12
+wait 9
+tap 0.94 0.085
+wait 3
+tap 0.4 0.13
+wait 3
+tap 0.1 0.94
+wait 2
+tap 0.050 0.615
+wait 0.6
+tap 0.950 0.615
+wait 0.6
+tap 0.334 0.952
+wait 0.6
+tap 0.950 0.615
+wait 0.6
+tap 0.334 0.952
+wait 0.6
+tap 0.150 0.615
+wait 0.6
+tap 0.334 0.952
+wait 0.6
+tap 0.150 0.615
+wait 0.6
+tap 0.875 0.952
+wait 6
+shot page
+quit

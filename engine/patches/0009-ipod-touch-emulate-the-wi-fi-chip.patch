@@ -1,0 +1,1569 @@
+diff --git a/hw/arm/ipod_touch_2g.c b/hw/arm/ipod_touch_2g.c
+index 51f9c99..b2b11ca 100644
+--- a/hw/arm/ipod_touch_2g.c
++++ b/hw/arm/ipod_touch_2g.c
+@@ -375,6 +375,9 @@ static void ipod_touch_machine_init(MachineState *machine)
+     dev = qdev_new("ipodtouch.sdio");
+     IPodTouchSDIOState *sdio_state = IPOD_TOUCH_SDIO(dev);
+     nms->sdio_state = sdio_state;
++    if (nd_table[0].used) {
++        qdev_set_nic_properties(dev, &nd_table[0]);
++    }
+     memory_region_add_subregion(sysmem, SDIO_MEM_BASE, &sdio_state->iomem);
+     busdev = SYS_BUS_DEVICE(dev);
+     sysbus_realize(busdev, &error_fatal);
+diff --git a/hw/arm/ipod_touch_bcm4325.c b/hw/arm/ipod_touch_bcm4325.c
+new file mode 100644
+index 0000000..57ef2c6
+--- /dev/null
++++ b/hw/arm/ipod_touch_bcm4325.c
+@@ -0,0 +1,856 @@
++/*
++ * Broadcom BCM4325 Wi-Fi chip, as seen over SDIO
++ *
++ * Function 1 gives access to the chip's memory and registers and is what the
++ * guest uses to upload the firmware. Function 2 carries frames. Each starts
++ * with an SDPCM header, followed by either a CDC command or an Ethernet frame.
++ */
++#include "qemu/osdep.h"
++#include "qemu/bswap.h"
++#include "qemu/cutils.h"
++#include "qemu/log.h"
++#include "net/eth.h"
++#include "hw/arm/ipod_touch_bcm4325.h"
++
++#define BCM4325_DEBUG 0
++#define DPRINTF(fmt, ...) \
++    do { if (BCM4325_DEBUG) { fprintf(stderr, "BCM4325: " fmt, ## __VA_ARGS__); } } while (0)
++
++/* Function 0 */
++#define CCCR_IO_ENABLE       0x02
++#define CCCR_IO_READY        0x03
++#define CCCR_INT_ENABLE      0x04
++#define CCCR_INT_PENDING     0x05
++#define CCCR_ABORT           0x06
++#define CCCR_ABORT_RESET     0x08
++#define CCCR_CIS_POINTER     0x09
++#define CCCR_HIGH_SPEED      0x13
++#define CIS_ADDR             0x1000
++#define CISTPL_MANFID        0x20
++#define CISTPL_FUNCE         0x22
++#define CISTPL_END           0xff
++#define FUNCE_LAN_NODE_ID    0x04
++
++/* Function 1 */
++#define MISC_BASE            0x10000
++#define MISC_ADDR_LOW        0x0a
++#define MISC_ADDR_MID        0x0b
++#define MISC_ADDR_HIGH       0x0c
++#define MISC_FRAME_CTRL      0x0d
++#define   FRAME_CTRL_READ_ABORT 0x01
++#define MISC_CLOCK_CSR       0x0e
++#define   CLOCK_AVAILABLE    0xc0
++#define WINDOW_MASK          0x7fff
++
++/* The chip's address space */
++#define CORES_BASE           0x18000000
++#define CHIP_ID              0x0000
++#define SDIO_INT_STATUS      0x2020
++#define   INT_FRAME          0x40
++#define   INT_MAILBOX        0x80
++#define SDIO_INT_MASK        0x2024
++#define SDIO_MAILBOX_DATA    0x204c
++#define   MAILBOX_DEVICE_READY 0x02
++#define   MAILBOX_VERSION(v) ((v) << 16)
++#define ARM_STATE_LOW        0x3f98
++#define   STATE_RESET        0x00001
++#define   STATE_CLOCK        0x10000
++
++/* Frames */
++#define SDPCM_HEADER         12
++#define SDPCM_VERSION        4
++#define CHANNEL_CONTROL      0
++#define CHANNEL_DATA         2
++#define MAX_FRAME            2048
++#define TX_CREDIT            32
++#define CDC_HEADER           12
++#define CDC_ERROR            0x1
++#define BDC_HEADER           4
++#define BDC_VERSION          (1 << 4)
++#define BDC_PADDING          2
++#define MAX_QUEUED_DATA      64
++
++enum {
++    WLC_GET_MAGIC = 0,
++    WLC_GET_VERSION = 1,
++    WLC_UP = 2,
++    WLC_GET_RATE = 12,
++    WLC_GET_INFRA = 19,
++    WLC_SET_INFRA = 20,
++    WLC_GET_AUTH = 21,
++    WLC_SET_AUTH = 22,
++    WLC_GET_BSSID = 23,
++    WLC_GET_SSID = 25,
++    WLC_SET_SSID = 26,
++    WLC_GET_CHANNEL = 29,
++    WLC_GET_RADIO = 37,
++    WLC_SET_RADIO = 38,
++    WLC_DISASSOC = 52,
++    WLC_GET_COUNTRY = 83,
++    WLC_SET_COUNTRY = 84,
++    WLC_GET_PM = 85,
++    WLC_SET_PM = 86,
++    WLC_GET_REVINFO = 98,
++    WLC_GET_CURR_RATESET = 114,
++    WLC_GET_RSSI = 127,
++    WLC_GET_WSEC = 133,
++    WLC_SET_WSEC = 134,
++    WLC_GET_PHY_NOISE = 135,
++    WLC_GET_BSS_INFO = 136,
++    WLC_GET_WPA_AUTH = 164,
++    WLC_SET_WPA_AUTH = 165,
++    WLC_SCB_DEAUTHENTICATE_FOR_REASON = 201,
++    WLC_GET_VAR = 262,
++    WLC_SET_VAR = 263,
++};
++
++enum {
++    BCME_OK = 0,
++    BCME_NOTASSOCIATED = -17,
++    BCME_BUFTOOSHORT = -14,
++    BCME_UNSUPPORTED = -23,
++};
++
++enum {
++    EVENT_SET_SSID = 0,
++    EVENT_AUTH = 3,
++    EVENT_ASSOC = 7,
++    EVENT_LINK = 16,
++    EVENT_SCAN_COMPLETE = 26,
++};
++
++enum {
++    STATUS_SUCCESS = 0,
++    STATUS_NO_NETWORKS = 3,
++};
++
++#define EVENT_FLAG_LINK_UP   1
++#define ETH_P_BRCM           0x886c
++
++/* The access point */
++static const char ap_ssid[] = "QEMU";
++static const uint8_t ap_bssid[ETH_ALEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x01 };
++/* in units of 500 kbit/s, with bit 7 set for the basic rates */
++static const uint8_t ap_rates[] = { 0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24,
++                                    0x30, 0x48, 0x60, 0x6c };
++#define AP_CHANNEL           6
++#define AP_CHANSPEC          (0x2b00 | AP_CHANNEL) /* 2.4 GHz, 20 MHz wide */
++#define AP_RSSI              (-40)
++#define AP_TX_POWER          60      /* in units of 0.25 dBm */
++#define AP_NOISE             (-92)
++
++#define BSS_INFO_VERSION     108
++#define BSS_INFO_SIZE        124
++#define ISCAN_RESULTS_HEADER 16
++
++static uint32_t core_read32(BCM4325State *s, uint32_t offset)
++{
++    return ldl_le_p(&s->cores[offset]);
++}
++
++static void core_write32(BCM4325State *s, uint32_t offset, uint32_t value)
++{
++    stl_le_p(&s->cores[offset], value);
++}
++
++static void raise_int(BCM4325State *s, uint32_t bits)
++{
++    core_write32(s, SDIO_INT_STATUS, core_read32(s, SDIO_INT_STATUS) | bits);
++    s->irq_changed(s->opaque);
++}
++
++bool bcm4325_irq_pending(BCM4325State *s)
++{
++    uint8_t wanted = (1 << 0) | (1 << 1); /* the card's interrupts, function 1 */
++
++    return (s->cccr[CCCR_INT_ENABLE] & wanted) == wanted &&
++           (core_read32(s, SDIO_INT_STATUS) & core_read32(s, SDIO_INT_MASK));
++}
++
++/* Queues a frame for the guest. The first SDPCM_HEADER bytes are filled in here. */
++static void queue_frame(BCM4325State *s, GByteArray *frame, uint8_t channel)
++{
++    uint8_t *p = frame->data;
++
++    stw_le_p(p, frame->len);
++    stw_le_p(p + 2, ~frame->len);
++    p[4] = s->rx_seq++;
++    p[5] = channel;
++    p[7] = SDPCM_HEADER;
++    p[9] = s->tx_seq + TX_CREDIT;
++    g_queue_push_tail(&s->rx_queue, frame);
++    raise_int(s, INT_FRAME);
++}
++
++static GByteArray *new_frame(size_t len)
++{
++    GByteArray *frame = g_byte_array_sized_new(len);
++
++    g_byte_array_set_size(frame, len);
++    memset(frame->data, 0, len);
++    return frame;
++}
++
++static void queue_ethernet(BCM4325State *s, const uint8_t *buf, size_t size)
++{
++    size_t start = SDPCM_HEADER + BDC_HEADER + BDC_PADDING;
++    GByteArray *frame = new_frame(start + size);
++
++    frame->data[SDPCM_HEADER] = BDC_VERSION;
++    memcpy(frame->data + start, buf, size);
++    queue_frame(s, frame, CHANNEL_DATA);
++}
++
++static void send_event(BCM4325State *s, uint32_t type, uint32_t status, uint16_t flags)
++{
++    uint8_t event[ETH_HLEN + 10 + 48] = { 0 };
++    uint8_t *p = event;
++
++    if (!(s->event_mask[type / 8] & (1 << (type % 8)))) {
++        DPRINTF("event %u is masked\n", type);
++        return;
++    }
++    DPRINTF("event %u, status %u, flags %u\n", type, status, flags);
++
++    memcpy(p, s->conf->macaddr.a, ETH_ALEN);
++    memcpy(p + 6, ap_bssid, ETH_ALEN);
++    stw_be_p(p + 12, ETH_P_BRCM);
++    p += ETH_HLEN;
++
++    stw_be_p(p, 0x8001);            /* subtype: long */
++    stw_be_p(p + 2, 5 + 48);        /* length of what follows */
++    p[5] = 0x00;                    /* Broadcom's OUI */
++    p[6] = 0x10;
++    p[7] = 0x18;
++    stw_be_p(p + 8, 1);             /* user subtype: event */
++    p += 10;
++
++    stw_be_p(p, 1);                 /* version */
++    stw_be_p(p + 2, flags);
++    stl_be_p(p + 4, type);
++    stl_be_p(p + 8, status);
++    memcpy(p + 24, ap_bssid, ETH_ALEN);
++    pstrcpy((char *)p + 30, 16, "wl0");
++
++    queue_ethernet(s, event, sizeof(event));
++}
++
++static void join(BCM4325State *s, const uint8_t *data, size_t len)
++{
++    uint32_t ssid_len = len >= 4 ? ldl_le_p(data) : 0;
++
++    s->associated = false;
++    s->join_matches = ssid_len == strlen(ap_ssid) && len >= 4 + ssid_len &&
++                      !memcmp(data + 4, ap_ssid, ssid_len);
++    /* The guest wants the reply to its command before it hears about the result */
++    timer_mod(s->join_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 50);
++}
++
++static void join_done(void *opaque)
++{
++    BCM4325State *s = opaque;
++
++    if (!s->join_matches) {
++        send_event(s, EVENT_SET_SSID, STATUS_NO_NETWORKS, 0);
++        return;
++    }
++    s->associated = true;
++    send_event(s, EVENT_AUTH, STATUS_SUCCESS, 0);
++    send_event(s, EVENT_ASSOC, STATUS_SUCCESS, 0);
++    send_event(s, EVENT_LINK, STATUS_SUCCESS, EVENT_FLAG_LINK_UP);
++    send_event(s, EVENT_SET_SSID, STATUS_SUCCESS, 0);
++}
++
++static void leave(BCM4325State *s)
++{
++    timer_del(s->join_timer);
++    if (s->associated) {
++        s->associated = false;
++        send_event(s, EVENT_LINK, STATUS_SUCCESS, 0);
++    }
++}
++
++/* Describes the access point. Returns the size, or 0 if it does not fit. */
++static size_t fill_bss_info(uint8_t *p, size_t space)
++{
++    size_t ssid_len = strlen(ap_ssid);
++    uint8_t ies[2 + BCM4325_MAX_SSID + 2 + 8 + 3 + 2 + 4];
++    size_t n = 0, size;
++
++    ies[n++] = 0;                   /* SSID */
++    ies[n++] = ssid_len;
++    memcpy(&ies[n], ap_ssid, ssid_len);
++    n += ssid_len;
++    ies[n++] = 1;                   /* supported rates */
++    ies[n++] = 8;
++    memcpy(&ies[n], ap_rates, 8);
++    n += 8;
++    ies[n++] = 3;                   /* channel */
++    ies[n++] = 1;
++    ies[n++] = AP_CHANNEL;
++    ies[n++] = 50;                  /* more rates */
++    ies[n++] = sizeof(ap_rates) - 8;
++    memcpy(&ies[n], ap_rates + 8, sizeof(ap_rates) - 8);
++    n += sizeof(ap_rates) - 8;
++
++    size = ROUND_UP(BSS_INFO_SIZE + n, 4);
++    if (size > space) {
++        return 0;
++    }
++    memset(p, 0, size);
++    stl_le_p(p, BSS_INFO_VERSION);
++    stl_le_p(p + 4, size);
++    memcpy(p + 8, ap_bssid, ETH_ALEN);
++    stw_le_p(p + 14, 100);          /* beacon period in ms */
++    stw_le_p(p + 16, 0x0021);       /* an access point, short preambles */
++    p[18] = ssid_len;
++    memcpy(p + 19, ap_ssid, ssid_len);
++    stl_le_p(p + 52, sizeof(ap_rates));
++    memcpy(p + 56, ap_rates, sizeof(ap_rates));
++    stw_le_p(p + 72, AP_CHANSPEC);
++    p[76] = 1;                      /* DTIM period */
++    stw_le_p(p + 78, AP_RSSI);
++    p[80] = AP_NOISE;
++    p[88] = AP_CHANNEL;
++    stw_le_p(p + 116, BSS_INFO_SIZE);
++    stl_le_p(p + 120, n);
++    memcpy(p + BSS_INFO_SIZE, ies, n);
++    return size;
++}
++
++static void start_scan(BCM4325State *s, const uint8_t *params, size_t len)
++{
++    /* version, action and duration come first, then the network to look for */
++    uint32_t ssid_len = len >= 12 ? ldl_le_p(params + 8) : 0;
++
++    s->scan_matches = ssid_len == 0 ||
++                      (ssid_len == strlen(ap_ssid) && len >= 12 + ssid_len &&
++                       !memcmp(params + 12, ap_ssid, ssid_len));
++    timer_mod(s->scan_timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 200);
++}
++
++static void scan_done(void *opaque)
++{
++    send_event(opaque, EVENT_SCAN_COMPLETE, STATUS_SUCCESS, 0);
++}
++
++static int fill_scan_results(BCM4325State *s, uint8_t *data, size_t len)
++{
++    size_t size = 0;
++
++    if (len < ISCAN_RESULTS_HEADER) {
++        return BCME_BUFTOOSHORT;
++    }
++    if (s->scan_matches) {
++        size = fill_bss_info(data + ISCAN_RESULTS_HEADER, len - ISCAN_RESULTS_HEADER);
++        if (!size) {
++            return BCME_BUFTOOSHORT;
++        }
++    }
++    stl_le_p(data, 0);              /* these are all */
++    stl_le_p(data + 4, ISCAN_RESULTS_HEADER - 4 + size);
++    stl_le_p(data + 8, BSS_INFO_VERSION);
++    stl_le_p(data + 12, s->scan_matches);
++    return BCME_OK;
++}
++
++static int reply(uint8_t *data, size_t len, const void *value, size_t size)
++{
++    if (len < size) {
++        return BCME_BUFTOOSHORT;
++    }
++    memcpy(data, value, size);
++    return BCME_OK;
++}
++
++static int reply32(uint8_t *data, size_t len, uint32_t value)
++{
++    value = cpu_to_le32(value);
++    return reply(data, len, &value, sizeof(value));
++}
++
++static int get_variable(BCM4325State *s, uint8_t *data, size_t len)
++{
++    const char *name = (const char *)data;
++
++    if (!memchr(data, 0, len)) {
++        return BCME_UNSUPPORTED;
++    }
++    DPRINTF("get %s, %zu bytes\n", name, len);
++
++    if (!strcmp(name, "ver")) {
++        static const char version[] = "wl0: QEMU BCM4325\n";
++        return reply(data, len, version, sizeof(version));
++    } else if (!strcmp(name, "event_msgs")) {
++        return reply(data, len, s->event_mask, sizeof(s->event_mask));
++    } else if (!strcmp(name, "cur_etheraddr")) {
++        return reply(data, len, s->conf->macaddr.a, ETH_ALEN);
++    } else if (!strcmp(name, "qtxpower")) {
++        return reply32(data, len, AP_TX_POWER);
++    } else if (!strcmp(name, "iscanresults")) {
++        return fill_scan_results(s, data, len);
++    }
++    qemu_log_mask(LOG_UNIMP, "BCM4325: get %s\n", name);
++    return BCME_UNSUPPORTED;
++}
++
++static int set_variable(BCM4325State *s, const uint8_t *data, size_t len)
++{
++    const char *name = (const char *)data;
++    const uint8_t *end = memchr(data, 0, len);
++    const uint8_t *value;
++    size_t size;
++
++    if (!end) {
++        return BCME_UNSUPPORTED;
++    }
++    value = end + 1;
++    size = len - (value - data);
++    DPRINTF("set %s, %zu bytes\n", name, size);
++
++    if (!strcmp(name, "event_msgs")) {
++        memcpy(s->event_mask, value, MIN(size, sizeof(s->event_mask)));
++    } else if (!strcmp(name, "iscan")) {
++        start_scan(s, value, size);
++    } else {
++        /* tuning and filters, which make no difference here */
++        qemu_log_mask(LOG_UNIMP, "BCM4325: set %s\n", name);
++    }
++    return BCME_OK;
++}
++
++static int run_command(BCM4325State *s, uint32_t cmd, uint8_t *data, size_t len)
++{
++    uint32_t value = len >= 4 ? ldl_le_p(data) : 0;
++
++    switch (cmd) {
++    case WLC_GET_MAGIC:
++        return reply32(data, len, 0x14e46c77);
++    case WLC_GET_VERSION:
++        return reply32(data, len, 1);
++    case WLC_UP:
++        return BCME_OK;
++    case WLC_GET_RATE:
++        return s->associated ? reply32(data, len, 108) : BCME_NOTASSOCIATED;
++    case WLC_GET_INFRA:
++        return reply32(data, len, s->infra);
++    case WLC_SET_INFRA:
++        s->infra = value;
++        return BCME_OK;
++    case WLC_GET_AUTH:
++        return reply32(data, len, s->auth);
++    case WLC_SET_AUTH:
++        s->auth = value;
++        return BCME_OK;
++    case WLC_GET_BSSID:
++        return s->associated ? reply(data, len, ap_bssid, ETH_ALEN) : BCME_NOTASSOCIATED;
++    case WLC_GET_SSID: {
++        uint8_t ssid[4 + BCM4325_MAX_SSID] = { 0 };
++
++        if (s->associated) {
++            stl_le_p(ssid, strlen(ap_ssid));
++            memcpy(ssid + 4, ap_ssid, strlen(ap_ssid));
++        }
++        return reply(data, len, ssid, sizeof(ssid));
++    }
++    case WLC_SET_SSID:
++        join(s, data, len);
++        return BCME_OK;
++    case WLC_GET_CHANNEL: {
++        uint32_t channels[3] = { cpu_to_le32(AP_CHANNEL), cpu_to_le32(AP_CHANNEL), 0 };
++        return reply(data, len, channels, sizeof(channels));
++    }
++    case WLC_GET_RADIO:
++        return reply32(data, len, s->radio_disabled);
++    case WLC_SET_RADIO:
++        /* the upper half says which of the bits in the lower half to change */
++        s->radio_disabled &= ~(value >> 16);
++        s->radio_disabled |= value & (value >> 16);
++        return BCME_OK;
++    case WLC_DISASSOC:
++    case WLC_SCB_DEAUTHENTICATE_FOR_REASON:
++        leave(s);
++        return BCME_OK;
++    case WLC_GET_COUNTRY:
++        return reply(data, len, s->country, sizeof(s->country));
++    case WLC_SET_COUNTRY:
++        memcpy(s->country, data, MIN(len, sizeof(s->country) - 1));
++        return BCME_OK;
++    case WLC_GET_PM:
++        return reply32(data, len, s->power_save);
++    case WLC_SET_PM:
++        s->power_save = value;
++        return BCME_OK;
++    case WLC_GET_REVINFO: {
++        uint32_t info[4] = { cpu_to_le32(0x14e4), cpu_to_le32(0x4325), 0, cpu_to_le32(5) };
++
++        memset(data, 0, len);
++        return reply(data, len, info, sizeof(info));
++    }
++    case WLC_GET_CURR_RATESET: {
++        uint8_t rates[4 + 16] = { sizeof(ap_rates) };
++
++        memcpy(rates + 4, ap_rates, sizeof(ap_rates));
++        return reply(data, len, rates, sizeof(rates));
++    }
++    case WLC_GET_RSSI:
++        return reply32(data, len, s->associated ? AP_RSSI : 0);
++    case WLC_GET_WSEC:
++        return reply32(data, len, s->wsec);
++    case WLC_SET_WSEC:
++        s->wsec = value;
++        return BCME_OK;
++    case WLC_GET_PHY_NOISE:
++        return reply32(data, len, AP_NOISE);
++    case WLC_GET_BSS_INFO: {
++        size_t size;
++
++        if (!s->associated) {
++            return BCME_NOTASSOCIATED;
++        }
++        size = len > 4 ? fill_bss_info(data + 4, len - 4) : 0;
++        if (!size) {
++            return BCME_BUFTOOSHORT;
++        }
++        stl_le_p(data, 4 + size);
++        return BCME_OK;
++    }
++    case WLC_GET_WPA_AUTH:
++        return reply32(data, len, s->wpa_auth);
++    case WLC_SET_WPA_AUTH:
++        s->wpa_auth = value;
++        return BCME_OK;
++    case WLC_GET_VAR:
++        return get_variable(s, data, len);
++    case WLC_SET_VAR:
++        return set_variable(s, data, len);
++    default:
++        qemu_log_mask(LOG_UNIMP, "BCM4325: command %u\n", cmd);
++        return BCME_OK;
++    }
++}
++
++static void handle_command(BCM4325State *s, const uint8_t *buf, size_t size)
++{
++    GByteArray *frame;
++    uint8_t *cdc;
++    uint32_t cmd, len, flags;
++    int status;
++
++    if (size < CDC_HEADER) {
++        return;
++    }
++    cmd = ldl_le_p(buf);
++    /* the space for the reply, which can be larger than what was sent */
++    len = MIN(ldl_le_p(buf + 4), MAX_FRAME - SDPCM_HEADER - CDC_HEADER);
++    flags = ldl_le_p(buf + 8);
++
++    frame = new_frame(SDPCM_HEADER + CDC_HEADER + len);
++    cdc = frame->data + SDPCM_HEADER;
++    memcpy(cdc, buf, MIN(size, CDC_HEADER + len));
++    status = run_command(s, cmd, cdc + CDC_HEADER, len);
++    DPRINTF("command %u, %u bytes, flags 0x%x: %d\n", cmd, len, flags, status);
++    if (status != BCME_OK) {
++        stl_le_p(cdc + 8, flags | CDC_ERROR);
++    }
++    queue_frame(s, frame, CHANNEL_CONTROL);
++}
++
++/* A frame from the guest */
++static void handle_frame(BCM4325State *s, const uint8_t *buf, size_t size)
++{
++    size_t len, offset;
++    uint8_t channel;
++
++    if (size < SDPCM_HEADER || !s->running) {
++        return;
++    }
++    len = lduw_le_p(buf);
++    offset = buf[7];
++    if (len > size || offset < SDPCM_HEADER || offset > len ||
++        (uint16_t)~len != lduw_le_p(buf + 2)) {
++        qemu_log_mask(LOG_GUEST_ERROR, "BCM4325: bad frame header\n");
++        return;
++    }
++    s->tx_seq = buf[4] + 1;
++    channel = buf[5] & 0xf;
++    buf += offset;
++    len -= offset;
++
++    switch (channel) {
++    case CHANNEL_CONTROL:
++        handle_command(s, buf, len);
++        break;
++    case CHANNEL_DATA:
++        if (len > BDC_HEADER + ETH_HLEN && s->associated) {
++            qemu_send_packet(qemu_get_queue(s->nic), buf + BDC_HEADER, len - BDC_HEADER);
++        }
++        break;
++    }
++}
++
++static void next_frame(BCM4325State *s)
++{
++    GByteArray *frame = g_queue_pop_head(&s->rx_queue);
++
++    if (frame) {
++        g_byte_array_unref(frame);
++    }
++    s->rx_pos = 0;
++    if (g_queue_is_empty(&s->rx_queue) && s->associated) {
++        qemu_flush_queued_packets(qemu_get_queue(s->nic));
++    }
++}
++
++/* The guest reads the header of a frame first and then the rest of it */
++static void read_frame(BCM4325State *s, uint8_t *buf, size_t len)
++{
++    GByteArray *frame = g_queue_peek_head(&s->rx_queue);
++    size_t n;
++
++    memset(buf, 0, len);
++    if (!frame) {
++        return;
++    }
++    n = MIN(len, frame->len - s->rx_pos);
++    memcpy(buf, frame->data + s->rx_pos, n);
++    s->rx_pos += n;
++    if (s->rx_pos == frame->len) {
++        next_frame(s);
++    }
++}
++
++static void start_firmware(BCM4325State *s)
++{
++    if (s->running) {
++        return;
++    }
++    DPRINTF("firmware started\n");
++    s->running = true;
++    core_write32(s, SDIO_MAILBOX_DATA, MAILBOX_VERSION(SDPCM_VERSION) | MAILBOX_DEVICE_READY);
++    raise_int(s, INT_MAILBOX);
++}
++
++static uint32_t window_address(BCM4325State *s, uint32_t addr)
++{
++    return s->misc[MISC_ADDR_HIGH] << 24 | s->misc[MISC_ADDR_MID] << 16 |
++           (s->misc[MISC_ADDR_LOW] & 0x80) << 8 | (addr & WINDOW_MASK);
++}
++
++static void read_chip(BCM4325State *s, uint32_t addr, uint8_t *buf, size_t len)
++{
++    if (addr < BCM4325_RAM_SIZE && len <= BCM4325_RAM_SIZE - addr) {
++        memcpy(buf, s->ram + addr, len);
++    } else if (addr >= CORES_BASE && addr - CORES_BASE < BCM4325_CORES_SIZE &&
++               len <= BCM4325_CORES_SIZE - (addr - CORES_BASE)) {
++        memcpy(buf, s->cores + (addr - CORES_BASE), len);
++    } else {
++        qemu_log_mask(LOG_UNIMP, "BCM4325: read of 0x%08x\n", addr);
++        memset(buf, 0, len);
++    }
++}
++
++static void write_chip(BCM4325State *s, uint32_t addr, const uint8_t *buf, size_t len)
++{
++    uint32_t offset = addr - CORES_BASE, state;
++    size_t i;
++
++    if (addr < BCM4325_RAM_SIZE && len <= BCM4325_RAM_SIZE - addr) {
++        memcpy(s->ram + addr, buf, len);
++        return;
++    }
++    if (addr < CORES_BASE || offset >= BCM4325_CORES_SIZE || len > BCM4325_CORES_SIZE - offset) {
++        qemu_log_mask(LOG_UNIMP, "BCM4325: write to 0x%08x\n", addr);
++        return;
++    }
++    for (i = 0; i < len; i++) {
++        uint32_t reg = offset + i;
++
++        if (reg >= SDIO_INT_STATUS && reg < SDIO_INT_STATUS + 4) {
++            s->cores[reg] &= ~buf[i];
++        } else if (reg >= 4) { /* the chip ID can't be changed */
++            s->cores[reg] = buf[i];
++        }
++    }
++    state = core_read32(s, ARM_STATE_LOW);
++    if (state & STATE_RESET) {
++        s->running = false;
++    } else if (state & STATE_CLOCK) {
++        start_firmware(s);
++    }
++    s->irq_changed(s->opaque);
++}
++
++uint8_t bcm4325_read_byte(BCM4325State *s, unsigned func, uint32_t addr)
++{
++    uint8_t value = 0;
++
++    if (func == 0) {
++        if (addr == CCCR_INT_PENDING) {
++            return core_read32(s, SDIO_INT_STATUS) & core_read32(s, SDIO_INT_MASK) ? 1 << 1 : 0;
++        } else if (addr < 0x100) {
++            return s->cccr[addr];
++        } else if (addr < 0x800) {
++            return s->fbr[addr >> 8][addr & 0xff];
++        } else if (addr >= CIS_ADDR && addr < CIS_ADDR + BCM4325_CIS_SIZE) {
++            return s->cis[addr - CIS_ADDR];
++        }
++    } else if (func == 1 && addr >= MISC_BASE) {
++        if (addr - MISC_BASE < BCM4325_MISC_SIZE) {
++            return s->misc[addr - MISC_BASE];
++        }
++    } else {
++        bcm4325_read(s, func, addr, &value, 1);
++        return value;
++    }
++    qemu_log_mask(LOG_UNIMP, "BCM4325: function %u read of 0x%05x\n", func, addr);
++    return 0;
++}
++
++void bcm4325_write_byte(BCM4325State *s, unsigned func, uint32_t addr, uint8_t value)
++{
++    if (func == 0) {
++        if (addr == CCCR_ABORT && (value & CCCR_ABORT_RESET)) {
++            bcm4325_reset(s);
++        } else if (addr == CCCR_IO_ENABLE) {
++            s->cccr[CCCR_IO_ENABLE] = value;
++            s->cccr[CCCR_IO_READY] = value;
++        } else if (addr == CCCR_CIS_POINTER || addr == CCCR_INT_PENDING ||
++                   addr == CCCR_IO_READY) {
++            /* read only */
++        } else if (addr < 0x100) {
++            s->cccr[addr] = value;
++        } else if (addr < 0x800) {
++            s->fbr[addr >> 8][addr & 0xff] = value;
++        }
++        s->irq_changed(s->opaque);
++    } else if (func == 1 && addr >= MISC_BASE) {
++        uint32_t reg = addr - MISC_BASE;
++
++        if (reg == MISC_FRAME_CTRL && (value & FRAME_CTRL_READ_ABORT)) {
++            next_frame(s);
++        } else if (reg == MISC_CLOCK_CSR) {
++            s->misc[reg] = value | CLOCK_AVAILABLE;
++        } else if (reg < BCM4325_MISC_SIZE) {
++            s->misc[reg] = value;
++        }
++    } else {
++        bcm4325_write(s, func, addr, &value, 1);
++    }
++}
++
++void bcm4325_read(BCM4325State *s, unsigned func, uint32_t addr, uint8_t *buf, size_t len)
++{
++    size_t i;
++
++    if (func == 1 && addr < MISC_BASE) {
++        read_chip(s, window_address(s, addr), buf, len);
++    } else if (func == 2) {
++        read_frame(s, buf, len);
++    } else {
++        for (i = 0; i < len; i++) {
++            buf[i] = bcm4325_read_byte(s, func, addr + i);
++        }
++    }
++}
++
++void bcm4325_write(BCM4325State *s, unsigned func, uint32_t addr, const uint8_t *buf, size_t len)
++{
++    size_t i;
++
++    if (func == 1 && addr < MISC_BASE) {
++        write_chip(s, window_address(s, addr), buf, len);
++    } else if (func == 2) {
++        handle_frame(s, buf, len);
++    } else {
++        for (i = 0; i < len; i++) {
++            bcm4325_write_byte(s, func, addr + i, buf[i]);
++        }
++    }
++}
++
++bool bcm4325_can_receive(BCM4325State *s)
++{
++    /* Nothing arrives without a connection. Drop it instead of queueing it. */
++    return !s->associated || g_queue_get_length(&s->rx_queue) < MAX_QUEUED_DATA;
++}
++
++ssize_t bcm4325_receive(BCM4325State *s, const uint8_t *buf, size_t size)
++{
++    if (s->associated) {
++        queue_ethernet(s, buf, size);
++    }
++    return size;
++}
++
++static void fill_cis(BCM4325State *s)
++{
++    uint8_t *p = s->cis;
++
++    memset(p, CISTPL_END, sizeof(s->cis));
++    *p++ = CISTPL_MANFID;
++    *p++ = 4;
++    stw_le_p(p, 0x02d0);            /* Broadcom */
++    stw_le_p(p + 2, 0x4325);
++    p += 4;
++    *p++ = CISTPL_FUNCE;
++    *p++ = 2 + ETH_ALEN;
++    *p++ = FUNCE_LAN_NODE_ID;
++    *p++ = ETH_ALEN;
++    memcpy(p, s->conf->macaddr.a, ETH_ALEN);
++}
++
++void bcm4325_reset(BCM4325State *s)
++{
++    GByteArray *frame;
++
++    while ((frame = g_queue_pop_head(&s->rx_queue))) {
++        g_byte_array_unref(frame);
++    }
++    timer_del(s->scan_timer);
++    timer_del(s->join_timer);
++    s->rx_pos = 0;
++    s->rx_seq = 0;
++    s->tx_seq = 0;
++    s->running = false;
++    s->associated = false;
++    s->scan_matches = false;
++    s->join_matches = false;
++    memset(s->event_mask, 0, sizeof(s->event_mask));
++    s->radio_disabled = 0;
++    s->power_save = 0;
++    s->infra = 0;
++    s->auth = 0;
++    s->wpa_auth = 0;
++    s->wsec = 0;
++    pstrcpy(s->country, sizeof(s->country), "US");
++
++    memset(s->cccr, 0, sizeof(s->cccr));
++    memset(s->fbr, 0, sizeof(s->fbr));
++    /* The guest's driver relies on the address window surviving this */
++    memset(s->misc + MISC_FRAME_CTRL, 0, sizeof(s->misc) - MISC_FRAME_CTRL);
++    memset(s->cores, 0, sizeof(s->cores));
++    s->misc[MISC_CLOCK_CSR] = CLOCK_AVAILABLE;
++    s->cccr[0] = 0x11;              /* CCCR and SDIO 1.10 */
++    s->cccr[CCCR_CIS_POINTER + 1] = CIS_ADDR >> 8;
++    s->cccr[CCCR_HIGH_SPEED] = 0x01;
++    s->fbr[1][CCCR_CIS_POINTER + 1] = CIS_ADDR >> 8;
++    s->fbr[2][CCCR_CIS_POINTER + 1] = CIS_ADDR >> 8;
++    fill_cis(s);
++    core_write32(s, CHIP_ID, 0x4325 | 5 << 16);
++    core_write32(s, ARM_STATE_LOW, STATE_RESET);
++    s->irq_changed(s->opaque);
++}
++
++void bcm4325_init(BCM4325State *s, NICConf *conf, NICState *nic,
++                  void (*irq_changed)(void *opaque), void *opaque)
++{
++    s->conf = conf;
++    s->nic = nic;
++    s->irq_changed = irq_changed;
++    s->opaque = opaque;
++    s->ram = g_malloc0(BCM4325_RAM_SIZE);
++    s->scan_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, scan_done, s);
++    s->join_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, join_done, s);
++    g_queue_init(&s->rx_queue);
++}
+diff --git a/hw/arm/ipod_touch_sdio.c b/hw/arm/ipod_touch_sdio.c
+index 792172e..d7217f7 100644
+--- a/hw/arm/ipod_touch_sdio.c
++++ b/hw/arm/ipod_touch_sdio.c
+@@ -1,194 +1,221 @@
++/*
++ * The SDIO controller of the S5L8720, with the Wi-Fi chip connected to it
++ */
+ #include "hw/arm/ipod_touch_sdio.h"
++#include "hw/qdev-properties.h"
++#include "qapi/error.h"
++#include "qemu/log.h"
++#include "exec/cpu-common.h"
+ 
+-static void trigger_irq(void *opaque)
++#define MAX_TRANSFER    (512 * 512)
++
++/* CMD52 and CMD53 */
++#define ARG_WRITE       (1u << 31)
++#define ARG_BLOCK_MODE  (1 << 27)
++#define ARG_FUNC(arg)   (((arg) >> 28) & 0x7)
++#define ARG_ADDR(arg)   (((arg) >> 9) & 0x1ffff)
++
++/* The response to CMD5 */
++#define OCR_READY       (1u << 31)
++#define OCR_FUNCTIONS(n) ((n) << 28)
++#define OCR_VOLTAGES    0x00ff8000
++
++#define CARD_ADDRESS    0x00010000
++
++static void update_irq(IPodTouchSDIOState *s)
+ {
+-    IPodTouchSDIOState *s = (IPodTouchSDIOState *)opaque;
+-    s->irq_reg = 0x2;
+-    qemu_irq_raise(s->irq);
++    qemu_set_irq(s->irq, (s->irq_reg & s->irq_mask) != 0);
+ }
+ 
+-void sdio_exec_cmd(IPodTouchSDIOState *s)
++static void check_card_irq(void *opaque)
+ {
+-    uint32_t cmd_type = s->cmd & 0x3f;
+-    uint32_t addr = (s->arg >> 9) & 0x1ffff;
+-    uint32_t func = (s->arg >> 28) & 0x7;
+-    printf("SDIO CMD: %d, ADDR: %d, FUNC: %d\n", cmd_type, addr, func);
+-    if(cmd_type == 0x3) {
+-        // RCA request - ignore
+-    }
+-    else if(cmd_type == 0x5) {
+-        if(addr == 0) {
+-            // reading slot 0 - make sure there is a device here
+-            //s->resp0 = (1 << 31) /* indicate ready */ | (BCM4325_FUNCTIONS << CMD5_FUNC_OFFSET) /* number of functions */;
+-        }
++    IPodTouchSDIOState *s = opaque;
++
++    if (s->has_card && bcm4325_irq_pending(&s->card)) {
++        s->irq_reg |= IRQ_CARD;
+     }
+-    else if(cmd_type == 0x7) {
+-        // select card - ignore
++    update_irq(s);
++}
++
++static void exec_cmd(IPodTouchSDIOState *s)
++{
++    uint32_t index = s->cmd & 0x3f;
++
++    memset(s->resp, 0, sizeof(s->resp));
++    if (!s->has_card) {
++        s->dsta = DSTA_READY | DSTA_CMD_DONE | DSTA_TIMEOUT;
++        return;
+     }
+-    else if(cmd_type == 0x34) {
+-        // CMD52 - read/write from a register
+-        bool is_write = (s->arg >> 31) != 0;
+-        if(is_write) {
+-            uint8_t data = s->arg & 0xFF;
+-            s->registers[addr] = data;
+-            if(addr == 0x2) { s->registers[0x3] = data; } // if we write to register 2, we also write the same result to register 3 (this is the enabled functions register)
+-            printf("SDIO: Executing cmd52 by writing 0x%02x to register 0x%02x\n", data, addr);
+-        } else {
+-            if(addr == 0x1000e) {
+-                // misc register
+-                s->resp0 = (1 << 6) /* enable ALP clock */ | (1 << 7); /* enable HT clock */
+-            }
+-            else if(addr == 0x2020) {
+-                // some indication that packets are ready??
+-                s->resp0 = (1 << 6);
+-            }
+-            else {
+-                printf("SDIO: Executing cmd52 by reading from 0x%02x (value: 0x%02x)\n", addr, s->registers[addr]);
+-                s->resp0 = s->registers[addr];
+-            }
++    s->dsta = DSTA_READY | DSTA_CMD_DONE;
++
++    switch (index) {
++    case 0: /* go idle */
++        break;
++    case 3: /* ask for the address of the card */
++        s->resp[0] = CARD_ADDRESS;
++        break;
++    case 5: /* ask for the operating conditions */
++        if (s->arg == 0) {
++            /* the guest looks for the card, after booting or waking up */
++            bcm4325_reset(&s->card);
+         }
+-    }
+-    else if(cmd_type == 0x35) {
+-        // CMD53 - block transfer
+-        addr = addr & 0x7fff;
+-        bool is_write = (s->arg >> 31) != 0;
+-        printf("SDIO: Executing cmd53 func %x with block size %d and %d blocks (reg address: 0x%08x, destination address: 0x%08x, write? %d)\n", func, s->blklen, s->numblk, addr, s->baddr, is_write);
+-        
+-        if(is_write) {
+-            if(func == 0x1) {
+-                cpu_physical_memory_read(s->baddr, &s->registers[addr], s->blklen * s->numblk);
+-            }
+-            else if(func == 0x2) {
+-                // this is a BCM4325 command - add a frame to the queue and schedule the IRQ request to indicate that the command has been completed
+-                BCM4325FrameHeaderPacket *frame_header = calloc(sizeof(BCM4325FrameHeaderPacket), sizeof(uint8_t *));
+-                uint16_t length = s->blklen * s->numblk;
+-                frame_header->frame_length = length;
+-                frame_header->checksum = length ^ 0xffff;
+-                g_queue_push_tail(s->rx_fifo, frame_header);
+-
+-                timer_mod(s->irq_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + NANOSECONDS_PER_SECOND / 100);
+-            }
++        s->resp[0] = OCR_READY | OCR_FUNCTIONS(2) | OCR_VOLTAGES;
++        break;
++    case 7: /* select the card */
++        break;
++    case 52: /* access a byte */
++        if (s->arg & ARG_WRITE) {
++            bcm4325_write_byte(&s->card, ARG_FUNC(s->arg), ARG_ADDR(s->arg), s->arg & 0xff);
++            s->resp[0] = s->arg & 0xff;
+         } else {
+-            if(func == 0x1) {
+-                if(addr == 0x0) {
+-                    // chip ID register
+-                    uint32_t chipid[] = { 0x5 << 0x10 };
+-                    cpu_physical_memory_write(s->baddr, &chipid, 0x4);
+-                }
+-            }
+-            else if(func == 0x2) {
+-                // we're reading a frame
+-                BCM4325FrameHeaderPacket *frame_header = (BCM4325FrameHeaderPacket *) g_queue_pop_head(s->rx_fifo);
+-
+-                if(!frame_header) {
+-                    // create an empty frame
+-                    frame_header = calloc(sizeof(BCM4325FrameHeaderPacket), sizeof(uint8_t *));
+-
+-		    frame_header->frame_length = s->blklen  * s->numblk;
+-		    frame_header->checksum = (s->blklen * s->numblk) ^ 0xffff;
+-                }
+-                cpu_physical_memory_write(s->baddr, frame_header, sizeof(BCM4325FrameHeaderPacket));
+-            }
+-            
++            s->resp[0] = bcm4325_read_byte(&s->card, ARG_FUNC(s->arg), ARG_ADDR(s->arg));
+         }
++        break;
++    case 53: /* access several bytes, once the transfer is started */
++        s->data_pending = true;
++        break;
++    default:
++        qemu_log_mask(LOG_UNIMP, "sdio: command %u\n", index);
++        break;
++    }
++}
+ 
+-        // toggle IRQ register
+-        s->irq_reg = 0x1;
+-        qemu_irq_raise(s->irq);
+-        //printf("Raised IRQ\n");
++static void transfer_data(IPodTouchSDIOState *s)
++{
++    /* a count of 0 means 512 bytes */
++    size_t len = (size_t)(s->blklen ? s->blklen : 512) * s->numblk;
++    g_autofree uint8_t *buf = NULL;
++
++    if (!s->data_pending) {
++        return;
++    }
++    s->data_pending = false;
++    if (len > MAX_TRANSFER) {
++        qemu_log_mask(LOG_GUEST_ERROR, "sdio: transfer of %zu bytes\n", len);
++        return;
+     }
+-    else {
+-        hw_error("Unknown SDIO command %d", cmd_type);
++
++    buf = g_malloc(len);
++    if (s->arg & ARG_WRITE) {
++        cpu_physical_memory_read(s->baddr, buf, len);
++        bcm4325_write(&s->card, ARG_FUNC(s->arg), ARG_ADDR(s->arg), buf, len);
++    } else {
++        bcm4325_read(&s->card, ARG_FUNC(s->arg), ARG_ADDR(s->arg), buf, len);
++        cpu_physical_memory_write(s->baddr, buf, len);
+     }
++    s->irq_reg |= IRQ_DATA_DONE;
++    update_irq(s);
+ }
+ 
+ static void ipod_touch_sdio_write(void *opaque, hwaddr addr, uint64_t value, unsigned size)
+ {
+-    printf("%s: writing 0x%08x to 0x%08x\n", __func__, value, addr);
+-    
+-    IPodTouchSDIOState *s = (struct IPodTouchSDIOState *) opaque;
+-
+-    switch(addr) {
+-        case SDIO_CMD:
+-            s->cmd = value;
+-            if(value & (1 << 31)) { // execute bit is set
+-                sdio_exec_cmd(s);
+-            }
+-            break;
+-        case SDIO_ARGU:
+-            s->arg = value;
+-            break;
+-        case SDIO_STATE:
+-            s->state = value;
+-            break;
+-        case SDIO_STAC:
+-            s->stac = value;
+-            break;
+-        case SDIO_CSR:
+-            s->csr = value;
+-            break;
+-        case SDIO_IRQ:
+-            qemu_irq_lower(s->irq);
+-            break;
+-        case SDIO_IRQMASK:
+-            s->irq_mask = value;
+-            break;
+-        case SDIO_BADDR:
+-            s->baddr = value;
+-            break;
+-        case SDIO_BLKLEN:
+-            s->blklen = value;
+-            break;
+-        case SDIO_NUMBLK:
+-            s->numblk = value;
+-            break;
+-        default:
+-            break;
++    IPodTouchSDIOState *s = opaque;
++
++    switch (addr) {
++    case SDIO_CTRL:
++        s->ctrl = value;
++        break;
++    case SDIO_DCTRL:
++        s->dctrl = value;
++        if (value & DCTRL_START) {
++            transfer_data(s);
++        }
++        break;
++    case SDIO_CMD:
++        s->cmd = value;
++        if (value & CMD_START) {
++            exec_cmd(s);
++        }
++        break;
++    case SDIO_ARGU:
++        s->arg = value;
++        break;
++    case SDIO_STATE:
++        s->state = value;
++        break;
++    case SDIO_STAC:
++        s->stac = value;
++        break;
++    case SDIO_CLKDIV:
++        s->clkdiv = value;
++        break;
++    case SDIO_CSR:
++        s->csr = value;
++        break;
++    case SDIO_IRQ:
++        s->irq_reg &= ~value;
++        update_irq(s);
++        if (value & IRQ_CARD) {
++            /*
++             * The card keeps asking until the guest has dealt with it, which
++             * another thread of the guest does. Leave it some time for that.
++             */
++            timer_mod(s->irq_timer, qemu_clock_get_us(QEMU_CLOCK_VIRTUAL) + 200);
++        }
++        break;
++    case SDIO_IRQMASK:
++        s->irq_mask = value;
++        update_irq(s);
++        break;
++    case SDIO_BADDR:
++        s->baddr = value;
++        break;
++    case SDIO_BLKLEN:
++        s->blklen = value;
++        break;
++    case SDIO_NUMBLK:
++        s->numblk = value;
++        break;
++    default:
++        qemu_log_mask(LOG_UNIMP, "sdio: write to 0x%x\n", (unsigned)addr);
++        break;
+     }
+ }
+ 
+ static uint64_t ipod_touch_sdio_read(void *opaque, hwaddr addr, unsigned size)
+ {
+-    printf("%s: offset = 0x%08x\n", __func__, addr);
+-
+-    IPodTouchSDIOState *s = (struct IPodTouchSDIOState *) opaque;
++    IPodTouchSDIOState *s = opaque;
+ 
+     switch (addr) {
+-        case SDIO_CMD:
+-            return s->cmd;
+-        case SDIO_ARGU:
+-            return s->arg;
+-        case SDIO_STATE:
+-            return s->state;
+-        case SDIO_STAC:
+-            return s->stac;
+-        case SDIO_DSTA:
+-            return (1 << 0) | (1 << 4) ; // 0x1 indicates that the SDIO is ready for a CMD, (1 << 4) that the command is complete
+-        case SDIO_RESP0:
+-            return s->resp0;
+-        case SDIO_RESP1:
+-            return s->resp1 == 0 ? 0x7465 : s->resp1;
+-        case SDIO_RESP2:
+-            return s->resp2 == 0 ? 0x7374 : s->resp2;
+-        case SDIO_RESP3:
+-            return s->resp3 == 0 ? 0xFFFF : s->resp3;
+-        case SDIO_CSR:
+-            return s->csr;
+-        case SDIO_IRQ:
+-            return s->irq_reg;
+-        case SDIO_IRQMASK:
+-            return s->irq_mask;
+-        case SDIO_BADDR:
+-            return s->baddr;
+-        case SDIO_BLKLEN:
+-            return s->blklen;
+-        case SDIO_NUMBLK:
+-            return s->numblk;
+-        default:
+-            break;
++    case SDIO_CTRL:
++        return s->ctrl;
++    case SDIO_DCTRL:
++        return s->dctrl;
++    case SDIO_CMD:
++        return s->cmd;
++    case SDIO_ARGU:
++        return s->arg;
++    case SDIO_STATE:
++        return s->state;
++    case SDIO_STAC:
++        return s->stac;
++    case SDIO_DSTA:
++        return s->dsta;
++    case SDIO_FSTA:
++        return 0;
++    case SDIO_RESP0:
++    case SDIO_RESP1:
++    case SDIO_RESP2:
++    case SDIO_RESP3:
++        return s->resp[(addr - SDIO_RESP0) / 4];
++    case SDIO_CLKDIV:
++        return s->clkdiv;
++    case SDIO_CSR:
++        return s->csr;
++    case SDIO_IRQ:
++        return s->irq_reg;
++    case SDIO_IRQMASK:
++        return s->irq_mask;
++    case SDIO_BADDR:
++        return s->baddr;
++    case SDIO_BLKLEN:
++        return s->blklen;
++    case SDIO_NUMBLK:
++        return s->numblk;
++    default:
++        qemu_log_mask(LOG_UNIMP, "sdio: read of 0x%x\n", (unsigned)addr);
++        return 0;
+     }
+-
+-    return 0;
+ }
+ 
+ static const MemoryRegionOps ipod_touch_sdio_ops = {
+@@ -197,46 +224,87 @@ static const MemoryRegionOps ipod_touch_sdio_ops = {
+     .endianness = DEVICE_NATIVE_ENDIAN,
+ };
+ 
++static bool sdio_can_receive(NetClientState *nc)
++{
++    IPodTouchSDIOState *s = qemu_get_nic_opaque(nc);
++
++    return bcm4325_can_receive(&s->card);
++}
++
++static ssize_t sdio_receive(NetClientState *nc, const uint8_t *buf, size_t size)
++{
++    IPodTouchSDIOState *s = qemu_get_nic_opaque(nc);
++
++    return bcm4325_receive(&s->card, buf, size);
++}
++
++static NetClientInfo ipod_touch_sdio_net_info = {
++    .type = NET_CLIENT_DRIVER_NIC,
++    .size = sizeof(NICState),
++    .can_receive = sdio_can_receive,
++    .receive = sdio_receive,
++};
++
++static void ipod_touch_sdio_reset(DeviceState *dev)
++{
++    IPodTouchSDIOState *s = IPOD_TOUCH_SDIO(dev);
++
++    timer_del(s->irq_timer);
++    s->ctrl = 0;
++    s->dctrl = 0;
++    s->cmd = 0;
++    s->arg = 0;
++    s->state = 0;
++    s->stac = 0;
++    s->dsta = DSTA_READY;
++    memset(s->resp, 0, sizeof(s->resp));
++    s->csr = 0;
++    s->irq_reg = 0;
++    s->irq_mask = 0;
++    s->data_pending = false;
++    if (s->has_card) {
++        bcm4325_reset(&s->card);
++    }
++}
++
+ static void ipod_touch_sdio_init(Object *obj)
+ {
+-    DeviceState *dev = DEVICE(obj);
+     IPodTouchSDIOState *s = IPOD_TOUCH_SDIO(obj);
+     SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
+ 
+-    s->registers[0x9] = CIS_OFFSET; // registers 0x9 - 0xB contain the relative address offset, which we set to 0xC8 (200)
+-    s->registers[19] = 0x1; // enable support for high speed mode
+-
+-    // set the vendor information
+-    s->registers[CIS_OFFSET] = CIS_MANUFACTURER_ID;
+-    s->registers[CIS_OFFSET + 1] = 0x4;
+-    s->registers[CIS_OFFSET + 2] = BCM4325_MANUFACTURER & 0xFF;
+-    s->registers[CIS_OFFSET + 3] = (BCM4325_MANUFACTURER >> 8) & 0xFF;
+-    s->registers[CIS_OFFSET + 4] = BCM4325_PRODUCT_ID & 0xFF;
+-    s->registers[CIS_OFFSET + 5] = (BCM4325_PRODUCT_ID >> 8) & 0xFF;
+-
+-    // set the MAC address (00:23:32:6E:AA:10)
+-    s->registers[CIS_OFFSET + 6] = CIS_FUNCTION_EXTENSION;
+-    s->registers[CIS_OFFSET + 8] = 0x4; // unknown
+-    s->registers[CIS_OFFSET + 9] = 0x6; // the length of the MAC address
+-    s->registers[CIS_OFFSET + 10] = 0x0;
+-    s->registers[CIS_OFFSET + 11] = 0x23;
+-    s->registers[CIS_OFFSET + 12] = 0x32;
+-    s->registers[CIS_OFFSET + 13] = 0x6E;
+-    s->registers[CIS_OFFSET + 14] = 0xAA;
+-    s->registers[CIS_OFFSET + 15] = 0x10;
+-
+     memory_region_init_io(&s->iomem, obj, &ipod_touch_sdio_ops, s, TYPE_IPOD_TOUCH_SDIO, 4096);
+     sysbus_init_mmio(sbd, &s->iomem);
+     sysbus_init_irq(sbd, &s->irq);
++}
+ 
+-    s->irq_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, trigger_irq, s);
++static void ipod_touch_sdio_realize(DeviceState *dev, Error **errp)
++{
++    IPodTouchSDIOState *s = IPOD_TOUCH_SDIO(dev);
+ 
+-    s->rx_fifo = g_queue_new();
++    s->irq_timer = timer_new_us(QEMU_CLOCK_VIRTUAL, check_card_irq, s);
++    s->has_card = s->conf.peers.ncs[0] != NULL;
++    if (s->has_card) {
++        qemu_macaddr_default_if_unset(&s->conf.macaddr);
++        s->nic = qemu_new_nic(&ipod_touch_sdio_net_info, &s->conf,
++                              object_get_typename(OBJECT(dev)), dev->id,
++                              &dev->mem_reentrancy_guard, s);
++        qemu_format_nic_info_str(qemu_get_queue(s->nic), s->conf.macaddr.a);
++        bcm4325_init(&s->card, &s->conf, s->nic, check_card_irq, s);
++    }
+ }
+ 
++static Property ipod_touch_sdio_properties[] = {
++    DEFINE_NIC_PROPERTIES(IPodTouchSDIOState, conf),
++    DEFINE_PROP_END_OF_LIST(),
++};
++
+ static void ipod_touch_sdio_class_init(ObjectClass *klass, void *data)
+ {
+     DeviceClass *dc = DEVICE_CLASS(klass);
++
++    dc->realize = ipod_touch_sdio_realize;
++    dc->reset = ipod_touch_sdio_reset;
++    device_class_set_props(dc, ipod_touch_sdio_properties);
+ }
+ 
+ static const TypeInfo ipod_touch_sdio_type_info = {
+diff --git a/hw/arm/meson.build b/hw/arm/meson.build
+index 45f10df..1fcedf0 100644
+--- a/hw/arm/meson.build
++++ b/hw/arm/meson.build
+@@ -65,7 +65,7 @@ arm_ss.add(when: 'CONFIG_ARM_SMMUV3', if_true: files('smmuv3.c'))
+ arm_ss.add(when: 'CONFIG_FSL_IMX6UL', if_true: files('fsl-imx6ul.c', 'mcimx6ul-evk.c'))
+ arm_ss.add(when: 'CONFIG_NRF51_SOC', if_true: files('nrf51_soc.c'))
+ arm_ss.add(when: 'CONFIG_XEN', if_true: files('xen_arm.c'))
+-arm_ss.add(when: 'CONFIG_IPOD_TOUCH_2G', if_true: files('ipod_touch_2g.c', 'ipod_touch_clock.c', 'ipod_touch_chipid.c', 'ipod_touch_gpio.c', 'ipod_touch_sysic.c', 'ipod_touch_timer.c', 'ipod_touch_usb_otg.c', 'ipod_touch_usb_phys.c', 'ipod_touch_spi.c', 'ipod_touch_nor_spi.c', 'ipod_touch_sha1.c', 'ipod_touch_aes.c', 'ipod_touch_pke.c', 'ipod_touch_pcf50633_pmu.c', 'ipod_touch_unknown1.c', 'ipod_touch_lcd.c', 'ipod_touch_mipi_dsi.c', 'ipod_touch_fmss.c', 'ipod_touch_mbx.c', 'ipod_touch_cd3272_mikey.c', 'ipod_touch_lis302dl.c', 'ipod_touch_multitouch.c', 'ipod_touch_scaler_csc.c', 'ipod_touch_sdio.c', 'ipod_touch_tvout.c', 'ipod_touch_isl29003dl.c'))
++arm_ss.add(when: 'CONFIG_IPOD_TOUCH_2G', if_true: files('ipod_touch_2g.c', 'ipod_touch_clock.c', 'ipod_touch_chipid.c', 'ipod_touch_gpio.c', 'ipod_touch_sysic.c', 'ipod_touch_timer.c', 'ipod_touch_usb_otg.c', 'ipod_touch_usb_phys.c', 'ipod_touch_spi.c', 'ipod_touch_nor_spi.c', 'ipod_touch_sha1.c', 'ipod_touch_aes.c', 'ipod_touch_pke.c', 'ipod_touch_pcf50633_pmu.c', 'ipod_touch_unknown1.c', 'ipod_touch_lcd.c', 'ipod_touch_mipi_dsi.c', 'ipod_touch_fmss.c', 'ipod_touch_mbx.c', 'ipod_touch_cd3272_mikey.c', 'ipod_touch_lis302dl.c', 'ipod_touch_multitouch.c', 'ipod_touch_scaler_csc.c', 'ipod_touch_sdio.c', 'ipod_touch_bcm4325.c', 'ipod_touch_tvout.c', 'ipod_touch_isl29003dl.c'))
+ 
+ system_ss.add(when: 'CONFIG_ARM_SMMUV3', if_true: files('smmu-common.c'))
+ system_ss.add(when: 'CONFIG_EXYNOS4', if_true: files('exynos4_boards.c'))
+diff --git a/include/hw/arm/ipod_touch_bcm4325.h b/include/hw/arm/ipod_touch_bcm4325.h
+new file mode 100644
+index 0000000..9c2a388
+--- /dev/null
++++ b/include/hw/arm/ipod_touch_bcm4325.h
+@@ -0,0 +1,72 @@
++/*
++ * Broadcom BCM4325 Wi-Fi chip, as seen over SDIO
++ *
++ * The guest uploads Broadcom's firmware to the chip. That firmware is not
++ * executed: once the guest starts it, this model answers in its place. It
++ * offers one open access point, which is connected to a QEMU network backend.
++ */
++#ifndef IPOD_TOUCH_BCM4325_H
++#define IPOD_TOUCH_BCM4325_H
++
++#include "qemu/timer.h"
++#include "net/net.h"
++
++#define BCM4325_CIS_SIZE     0x200
++#define BCM4325_RAM_SIZE     0x60000
++#define BCM4325_CORES_SIZE   0x7000
++#define BCM4325_MISC_SIZE    0x20
++#define BCM4325_MAX_SSID     32
++
++typedef struct BCM4325State {
++    NICConf *conf;
++    NICState *nic;
++    /* called when bcm4325_irq_pending() may have changed */
++    void (*irq_changed)(void *opaque);
++    void *opaque;
++    QEMUTimer *scan_timer;
++    QEMUTimer *join_timer;
++
++    uint8_t cccr[0x100];
++    uint8_t fbr[8][0x100];
++    uint8_t cis[BCM4325_CIS_SIZE];
++    uint8_t misc[BCM4325_MISC_SIZE];
++    uint8_t cores[BCM4325_CORES_SIZE];
++    uint8_t *ram;
++
++    /* frames for the guest */
++    GQueue rx_queue;
++    size_t rx_pos;
++    uint8_t rx_seq;
++    uint8_t tx_seq;
++
++    /* what the firmware keeps track of */
++    bool running;
++    bool associated;
++    bool scan_matches;
++    bool join_matches;
++    uint8_t event_mask[16];
++    uint32_t radio_disabled;
++    uint32_t power_save;
++    uint32_t infra;
++    uint32_t auth;
++    uint32_t wpa_auth;
++    uint32_t wsec;
++    char country[4];
++} BCM4325State;
++
++void bcm4325_init(BCM4325State *s, NICConf *conf, NICState *nic,
++                  void (*irq_changed)(void *opaque), void *opaque);
++void bcm4325_reset(BCM4325State *s);
++bool bcm4325_irq_pending(BCM4325State *s);
++
++/* SDIO accesses. func is the SDIO function and addr the address in it. */
++uint8_t bcm4325_read_byte(BCM4325State *s, unsigned func, uint32_t addr);
++void bcm4325_write_byte(BCM4325State *s, unsigned func, uint32_t addr, uint8_t value);
++void bcm4325_read(BCM4325State *s, unsigned func, uint32_t addr, uint8_t *buf, size_t len);
++void bcm4325_write(BCM4325State *s, unsigned func, uint32_t addr, const uint8_t *buf, size_t len);
++
++/* The network side */
++bool bcm4325_can_receive(BCM4325State *s);
++ssize_t bcm4325_receive(BCM4325State *s, const uint8_t *buf, size_t size);
++
++#endif
+diff --git a/include/hw/arm/ipod_touch_sdio.h b/include/hw/arm/ipod_touch_sdio.h
+index a0d389a..9a80031 100644
+--- a/include/hw/arm/ipod_touch_sdio.h
++++ b/include/hw/arm/ipod_touch_sdio.h
+@@ -7,65 +7,68 @@
+ #include "hw/sysbus.h"
+ #include "hw/hw.h"
+ #include "hw/irq.h"
++#include "net/net.h"
++#include "hw/arm/ipod_touch_bcm4325.h"
+ 
+ #define TYPE_IPOD_TOUCH_SDIO                "ipodtouch.sdio"
+ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchSDIOState, IPOD_TOUCH_SDIO)
+ 
++#define SDIO_CTRL       0x0
++#define SDIO_DCTRL      0x4
++#define   DCTRL_START   0x10
+ #define SDIO_CMD        0x8
++#define   CMD_START     (1u << 31)
+ #define SDIO_ARGU       0xC
+ #define SDIO_STATE      0x10
+ #define SDIO_STAC       0x14
+ #define SDIO_DSTA       0x18
++#define   DSTA_READY    (1 << 0)
++#define   DSTA_CMD_DONE (1 << 4)
++#define   DSTA_TIMEOUT  (1 << 15)
++#define SDIO_FSTA       0x1C
+ #define SDIO_RESP0      0x20
+ #define SDIO_RESP1      0x24
+ #define SDIO_RESP2      0x28
+ #define SDIO_RESP3      0x2C
++#define SDIO_CLKDIV     0x30
+ #define SDIO_CSR        0x34
+ #define SDIO_IRQ        0x38
++#define   IRQ_DATA_DONE (1 << 0)
++#define   IRQ_CARD      (1 << 1)
+ #define SDIO_IRQMASK    0x3C
+ #define SDIO_BADDR      0x44
+ #define SDIO_BLKLEN     0x48
+ #define SDIO_NUMBLK     0x4C
+ 
+-#define CMD5_FUNC_OFFSET 28
+-#define CIS_OFFSET 0xC8
+-#define CIS_MANUFACTURER_ID 0x20
+-#define CIS_FUNCTION_EXTENSION 0x22
+-
+-#define BCM4325_FUNCTIONS 0x1
+-#define BCM4325_MANUFACTURER 0x4D50
+-#define BCM4325_PRODUCT_ID 0x4D48
+-
+-typedef struct BCM4325FrameHeaderPacket
+-{
+-    uint16_t frame_length;
+-    uint16_t checksum;
+-} __attribute__((__packed__)) BCM4325FrameHeaderPacket;
+-
+ typedef struct IPodTouchSDIOState
+ {
+     SysBusDevice parent_obj;
+     MemoryRegion iomem;
++    qemu_irq irq;
+ 
++    uint32_t ctrl;
++    uint32_t dctrl;
+     uint32_t cmd;
+     uint32_t arg;
+     uint32_t state;
+     uint32_t stac;
++    uint32_t dsta;
++    uint32_t resp[4];
++    uint32_t clkdiv;
+     uint32_t csr;
+-    uint32_t resp0;
+-    uint32_t resp1;
+-    uint32_t resp2;
+-    uint32_t resp3;
+     uint32_t irq_reg;
+     uint32_t irq_mask;
+     uint32_t baddr;
+     uint32_t blklen;
+     uint32_t numblk;
++    bool data_pending; /* CMD53 was sent, its data has not been transferred yet */
+     QEMUTimer *irq_timer;
+-    qemu_irq irq;
+-    qemu_irq irq2;
+-    GQueue *rx_fifo;
+-    uint8_t registers[0x10000];
++
++    /* The Wi-Fi chip is only there if QEMU was given a network for it */
++    bool has_card;
++    NICState *nic;
++    NICConf conf;
++    BCM4325State card;
+ } IPodTouchSDIOState;
+ 
+-#endif
+\ No newline at end of file
++#endif

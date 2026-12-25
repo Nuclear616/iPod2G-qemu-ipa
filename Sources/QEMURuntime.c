@@ -115,6 +115,8 @@ static void *engine_thread(void *unused) {
         "-cpu", "max",
         "-m", "128M",
         "-accel", "tcg,split-wx=on,tb-size=64",
+        /* Shares the connection of this device, as the Wi-Fi network "QEMU". */
+        "-nic", "user,mac=00:23:32:6e:aa:10",
         /* The app reads the console through QEMUBridge.h. */
         "-display", "none",
         "-serial", "null",

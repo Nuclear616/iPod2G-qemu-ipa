@@ -41,6 +41,7 @@ source = re.sub(
     download $GLIB_SRC
     download $PIXMAN_SRC
     download $OPENSSL_SRC
+    download $SLIRP_SRC
     clone $LIBUCONTEXT_REPO $LIBUCONTEXT_COMMIT
 }""",
     source,
@@ -55,6 +56,7 @@ source = re.sub(
     meson_build $GLIB_SRC -Dtests=false -Ddtrace=disabled -Ddefault_library=static
     build $PIXMAN_SRC --disable-shared --enable-static
     build_openssl $OPENSSL_SRC no-shared
+    meson_darwin_build $SLIRP_SRC -Ddefault_library=static
     meson_build $LIBUCONTEXT_REPO -Ddefault_library=static -Dfreestanding=true
 }""",
     source,
@@ -112,7 +114,7 @@ cd "$QEMU_SOURCE/build"
   --target-list=arm-softmmu \
   --without-default-devices --with-devices-arm=ipod \
   --without-default-features \
-  --enable-system --enable-tcg --enable-pixman \
+  --enable-system --enable-tcg --enable-pixman --enable-slirp \
   --with-coroutine=ucontext \
   --disable-werror \
   --extra-cflags="-include sys/mount.h -DQEMU_IOS_JIT -I$DEPS/include" \

@@ -25,6 +25,8 @@ targets:
         INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         INFOPLIST_KEY_UIRequiresFullScreen: YES
+        # iOS asks for this as soon as the guest uses a DNS server on the local network.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: The emulated iPod uses your network for its Wi-Fi connection.
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO

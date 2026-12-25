@@ -1,6 +1,6 @@
 # Lock, wake up, unlock, then pause and resume the engine.
 lit 60 90
-wait 1
+wait 4
 tap 0.5 0.68
 wait 2
 press 1
