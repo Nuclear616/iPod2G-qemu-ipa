@@ -82,13 +82,22 @@ enum LightTouchDevices {
 
     private static func isVersion1(_ entry: FirmwareEntry) -> Bool { entry.version.hasPrefix("1.") }
 
+    /// A start of the engine while a device is being set up. It ends when the device turns itself off, or when the log
+    /// at serial has the text to stop at.
+    struct Run: Sendable {
+        var arguments: [String]
+        var serial: URL
+        var stop: String?
+        /// Asks the device to turn itself off this many seconds after its log has the marker.
+        var powerdown: (marker: String, delay: Double)?
+        var timeout: Double
+    }
+
     /// Makes the files of a device in the folder at destination. work must be empty, and on the same volume.
-    /// boot runs the engine with these arguments. It ends it when the log at serial has the text to stop at.
     static func setUp(
         _ source: Source, at destination: URL, work: URL,
         progress: @escaping @Sendable (_ step: String, _ fraction: Double) -> Void,
-        boot: @escaping @Sendable (_ arguments: [String], _ serial: URL, _ stop: String?, _ timeout: Double) throws
-            -> (exited: Bool, sawStop: Bool)
+        boot: @escaping @Sendable (Run) throws -> (exited: Bool, sawStop: Bool)
     ) async throws {
         let manager = FileManager.default
         var entry = try entry(source.id, in: source.catalog)
@@ -113,7 +122,9 @@ enum LightTouchDevices {
         Preparer.inProcess = { request in
             guard request.stopPattern == nil else { throw Failure("This firmware needs a boot that the app cannot do.") }
             let started = Date()
-            let result = try boot(arguments(request.argv), request.serial, request.stop, request.timeout)
+            let result = try boot(Run(
+                arguments: arguments(request.argv), serial: request.serial, stop: request.stop,
+                powerdown: request.powerdown, timeout: request.timeout))
             return .init(exited: result.exited, marker: result.sawStop, seconds: Date().timeIntervalSince(started))
         }
         defer { Preparer.inProcess = nil }

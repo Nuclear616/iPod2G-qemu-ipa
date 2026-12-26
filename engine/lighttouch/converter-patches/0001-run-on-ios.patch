@@ -821,7 +821,7 @@
  
      /// The board's recipe, by the entry's board and recipe name.
      @concurrent public static func create(_ o: Options, emit: @escaping @Sendable (PrepareEvent) -> Void) async throws {
-@@ -153,6 +156,29 @@
+@@ -153,6 +156,31 @@
          var seconds: Double
      }
  
@@ -830,6 +830,8 @@
 +        public var argv: [String], serial: URL
 +        /// The boot ends as soon as the serial log has this text, or matches this pattern.
 +        public var stop: String?, stopPattern: String?
++        /// The guest is asked to shut down `delay` s after the serial log shows `marker`, see `oneshot`.
++        public var powerdown: (marker: String, delay: Double)?
 +        public var timeout: Double
 +    }
 +    /// Whether the guest shut down by itself, its log had the text to stop at, and how long it took.
@@ -851,7 +853,7 @@
      static func esc(_ p: URL) -> String { p.path.replacingOccurrences(of: ",", with: ",,") }
  
      /// One `LightTouchDevice` oneshot boot of `argv` (which routes -serial to `serial`). `powerdown`: the guest is asked
-@@ -174,6 +200,29 @@
+@@ -174,6 +202,31 @@
          log: (String) -> Void,
          during: (@Sendable () throws -> Void)? = nil
      ) throws -> (OneShot, String) {
@@ -868,7 +870,9 @@
 +                finished.signal()
 +            }
 +            let r = try inProcess(
-+                .init(argv: argv, serial: serial, stop: stop, stopPattern: stopPattern, timeout: timeout)
++                .init(
++                    argv: argv, serial: serial, stop: stop, stopPattern: stopPattern, powerdown: powerdown,
++                    timeout: timeout)
 +            )
 +            finished.wait()
 +            if let error = failure.error { throw error }
@@ -881,7 +885,7 @@
          var config: [String: Any] = [
              "boot": ["argv": argv, "environment": [String: String](), "machine": machine],
              "serialLog": serial.path, "timeout": timeout
-@@ -344,25 +393,20 @@
+@@ -344,25 +397,20 @@
          return out
      }
  

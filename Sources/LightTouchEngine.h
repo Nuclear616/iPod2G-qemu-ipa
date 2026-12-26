@@ -60,6 +60,8 @@ int lighttouch_start(int argc, const char *const *argv, const char *log,
 /* A qemu_ios_engine_state */
 int lighttouch_state(void);
 void lighttouch_request_stop(void);
+/* Asks the device to turn itself off. The engine finishes once it has. */
+void lighttouch_request_powerdown(void);
 
 /* The rest is safe to call from any thread, and does nothing unless the engine runs. */
 

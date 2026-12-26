@@ -1,0 +1,133 @@
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/CachedLaunchdMetadata.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/CachedLaunchdMetadata.swift
+@@ -5,7 +5,8 @@
+     /// Padding goes before the offset table; object offsets stay unchanged.
+     static func paddedMetadata(_ plist: [String: Any], capacity: Int) throws -> Data {
+         func invalid() -> FirmwareError { FirmwareError(.unsupported, "native launchd metadata capacity or encoding") }
+-        let payload = try PropertyListSerialization.data(fromPropertyList: ordered(plist), format: .binary, options: 0)
++        let payload = try compacted(
++            PropertyListSerialization.data(fromPropertyList: ordered(plist), format: .binary, options: 0))
+         guard payload.count >= 40, payload.count <= capacity else { throw invalid() }
+         var table: UInt64 = 0
+         for byte in payload.suffix(8) { table = (table << 8) | UInt64(byte) }
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/LaunchdCache+Compact.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/LaunchdCache+Compact.swift
+@@ -0,0 +1,118 @@
++import Foundation
++
++extension LaunchdCache {
++    /// The same binary property list, with each value in it once. Foundation outside of Apple's systems writes equal
++    /// strings and numbers again and again, which makes the list of 13A344's jobs too large for its place in the shared
++    /// cache. Containers stay as they are. Equal encodings are equal values, and paddedMetadata compares the result
++    /// with what it was made from.
++    static func compacted(_ input: Data) throws -> Data {
++        func fail() -> FirmwareError { FirmwareError(.unsupported, "binary plist compaction") }
++        let b = [UInt8](input), n = b.count
++        guard n >= 40, b.starts(with: Array("bplist00".utf8)) else { throw fail() }
++        func be(_ off: Int, _ size: Int) throws -> Int {
++            guard size >= 1, size <= 8, off >= 0, off + size <= n else { throw fail() }
++            var v = 0
++            for i in 0..<size { v = (v << 8) | Int(b[off + i]) }
++            return v
++        }
++        func p2(_ maxValue: Int) -> Int { var s = 1; while (1 << (8 * s)) <= maxValue { s <<= 1 }; return s }
++        let offsetSize = Int(b[n - 26]), refSize = Int(b[n - 25])
++        let numObjects = try be(n - 24, 8), topObject = try be(n - 16, 8), tableOff = try be(n - 8, 8)
++        guard (1...8).contains(offsetSize), (1...8).contains(refSize),
++            numObjects > 0, topObject < numObjects, tableOff >= 8,
++            tableOff + numObjects * offsetSize <= n - 32
++        else { throw fail() }
++        var offsets = [Int](repeating: 0, count: numObjects)
++        for i in 0..<numObjects { offsets[i] = try be(tableOff + i * offsetSize, offsetSize) }
++
++        enum Obj { case scalar([UInt8]); case array([Int]); case set([Int]); case dict([Int], [Int]) }
++        func countHeader(_ off: Int) throws -> (Int, Int) {
++            let low = Int(b[off]) & 0x0F
++            if low != 0x0F { return (low, 1) }
++            guard off + 1 < n, (Int(b[off + 1]) & 0xF0) == 0x10 else { throw fail() }
++            let isize = 1 << (Int(b[off + 1]) & 0x0F)
++            return (try be(off + 2, isize), 2 + isize)
++        }
++        func parse(_ off: Int) throws -> Obj {
++            guard off >= 0, off < tableOff else { throw fail() }
++            let hi = Int(b[off]) & 0xF0
++            func scalar(_ len: Int) throws -> Obj {
++                guard len >= 1, off + len <= tableOff else { throw fail() }
++                return .scalar(Array(b[off..<off + len]))
++            }
++            func ref(_ at: Int) throws -> Int {
++                let id = try be(at, refSize); guard id < numObjects else { throw fail() }; return id
++            }
++            switch hi {
++            case 0x00: return try scalar(1)
++            case 0x10, 0x20: return try scalar(1 + (1 << (Int(b[off]) & 0x0F)))
++            case 0x30: return try scalar(9)
++            case 0x40, 0x50: let (c, h) = try countHeader(off); return try scalar(h + c)
++            case 0x60: let (c, h) = try countHeader(off); return try scalar(h + 2 * c)
++            case 0x80: return try scalar(1 + (Int(b[off]) & 0x0F) + 1)
++            case 0xA0, 0xC0:
++                let (c, h) = try countHeader(off)
++                var ids = [Int](); ids.reserveCapacity(c)
++                for i in 0..<c { ids.append(try ref(off + h + i * refSize)) }
++                return hi == 0xA0 ? .array(ids) : .set(ids)
++            case 0xD0:
++                let (c, h) = try countHeader(off)
++                var keys = [Int](), vals = [Int]()
++                for i in 0..<c { keys.append(try ref(off + h + i * refSize)) }
++                for i in 0..<c { vals.append(try ref(off + h + (c + i) * refSize)) }
++                return .dict(keys, vals)
++            default: throw fail()
++            }
++        }
++        var parsed = [Obj](); parsed.reserveCapacity(numObjects)
++        for i in 0..<numObjects { parsed.append(try parse(offsets[i])) }
++
++        // Merge byte-identical scalars; containers keep distinct identities.
++        var newId = [Int](repeating: -1, count: numObjects)
++        var pool = [Data: Int]()
++        var objs = [Obj]()
++        for oid in 0..<numObjects {
++            if case let .scalar(bytes) = parsed[oid] {
++                let key = Data(bytes)
++                if let id = pool[key] { newId[oid] = id } else {
++                    newId[oid] = objs.count; pool[key] = objs.count; objs.append(.scalar(bytes))
++                }
++            } else { newId[oid] = objs.count; objs.append(parsed[oid]) }
++        }
++        let newNum = objs.count
++        let newRefSize = p2(max(1, newNum - 1))
++
++        func bytesBE(_ value: Int, _ size: Int) -> [UInt8] {
++            var out = [UInt8](); out.reserveCapacity(size)
++            for s in stride(from: (size - 1) * 8, through: 0, by: -8) { out.append(UInt8(truncatingIfNeeded: value >> s)) }
++            return out
++        }
++        func encCount(_ hi: UInt8, _ c: Int) -> [UInt8] {
++            if c < 0x0F { return [hi | UInt8(c)] }
++            let w = p2(c)
++            return [hi | 0x0F, 0x10 | UInt8(w.trailingZeroBitCount)] + bytesBE(c, w)
++        }
++        func encode(_ o: Obj) -> [UInt8] {
++            switch o {
++            case let .scalar(bytes): return bytes
++            case let .array(ids): return encCount(0xA0, ids.count) + ids.flatMap { bytesBE(newId[$0], newRefSize) }
++            case let .set(ids): return encCount(0xC0, ids.count) + ids.flatMap { bytesBE(newId[$0], newRefSize) }
++            case let .dict(keys, vals):
++                return encCount(0xD0, keys.count) + keys.flatMap { bytesBE(newId[$0], newRefSize) }
++                    + vals.flatMap { bytesBE(newId[$0], newRefSize) }
++            }
++        }
++        var out = Array("bplist00".utf8)
++        var newOffsets = [Int](repeating: 0, count: newNum)
++        for id in 0..<newNum { newOffsets[id] = out.count; out += encode(objs[id]) }
++        let newTableOff = out.count
++        let newOffSize = p2(newTableOff)
++        for o in newOffsets { out += bytesBE(o, newOffSize) }
++        var trailer = [UInt8](repeating: 0, count: 32)
++        trailer[6] = UInt8(newOffSize); trailer[7] = UInt8(newRefSize)
++        let numB = bytesBE(newNum, 8), topB = bytesBE(newId[topObject], 8), tabB = bytesBE(newTableOff, 8)
++        for i in 0..<8 { trailer[8 + i] = numB[i]; trailer[16 + i] = topB[i]; trailer[24 + i] = tabB[i] }
++        out += trailer
++        return Data(out)
++    }
++}

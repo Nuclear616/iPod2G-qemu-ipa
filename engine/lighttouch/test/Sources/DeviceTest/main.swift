@@ -36,18 +36,31 @@ case "setup" where command.count == 9:
               authority: ProcessInfo.processInfo.environment["AUTHORITY"].map(URL.init(fileURLWithPath:))),
         at: device.appendingPathComponent("base", isDirectory: true), work: work,
         progress: { print(String(format: "%3.0f%% %@", $1 * 100, $0 as NSString)) },
-        boot: { arguments, serial, stop, timeout in
-            print("boot: \(arguments.joined(separator: " "))")
+        boot: { run in
+            print("boot: \(run.arguments.joined(separator: " "))")
             let process = Process()
             process.executableURL = engine
-            process.arguments = Array(arguments.dropFirst())
+            // The app calls functions of the engine instead.
+            process.arguments = run.arguments.dropFirst() + ["-qmp", "stdio"]
+            let commands = Pipe()
+            process.standardInput = commands
             try process.run()
-            let end = Date().addingTimeInterval(timeout)
+            let end = Date().addingTimeInterval(run.timeout)
             var sawStop = false
+            var powerdown: Date?
             while process.isRunning, !sawStop, Date() < end {
                 Thread.sleep(forTimeInterval: 0.3)
-                let log = (try? String(contentsOf: serial, encoding: .isoLatin1)) ?? ""
-                sawStop = stop.map(log.contains) ?? false
+                let log = (try? String(contentsOf: run.serial, encoding: .isoLatin1)) ?? ""
+                sawStop = run.stop.map(log.contains) ?? false
+                if let request = run.powerdown, powerdown == nil, log.contains(request.marker) {
+                    powerdown = Date().addingTimeInterval(request.delay)
+                }
+                if let time = powerdown, Date() >= time {
+                    powerdown = .distantFuture
+                    print("boot: asking the device to turn itself off")
+                    commands.fileHandleForWriting.write(
+                        Data(#"{"execute":"qmp_capabilities"}{"execute":"system_powerdown"}"#.utf8))
+                }
             }
             let exited = !process.isRunning
             if !exited { process.terminate() }

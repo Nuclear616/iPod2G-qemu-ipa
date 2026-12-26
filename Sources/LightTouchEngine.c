@@ -27,6 +27,7 @@ static struct {
     void (*pause)(void);
     void (*resume)(void);
     void (*quit)(void);
+    void (*powerdown)(void);
     uint64_t (*audio_start)(void);
     int (*audio_read)(uint64_t generation, void *buffer, int capacity, double *seconds);
     void (*use_code_memory)(void *executable, void *writable, size_t size);
@@ -45,6 +46,7 @@ static const engine_symbol symbols[] = {
     {"qemu_ios_ui_pause", (void **)&engine.pause},
     {"qemu_ios_ui_resume", (void **)&engine.resume},
     {"qemu_ios_ui_quit", (void **)&engine.quit},
+    {"qemu_ios_ui_powerdown", (void **)&engine.powerdown},
     {"qemu_ios_audio_capture_start", (void **)&engine.audio_start},
     {"qemu_ios_audio_capture_read", (void **)&engine.audio_read},
     {"qemu_ios_use_code_memory", (void **)&engine.use_code_memory},
@@ -170,6 +172,12 @@ int lighttouch_start(int argc, const char *const *argv, const char *log,
 void lighttouch_request_stop(void) {
     if (is_running()) {
         engine.quit();
+    }
+}
+
+void lighttouch_request_powerdown(void) {
+    if (is_running()) {
+        engine.powerdown();
     }
 }
 

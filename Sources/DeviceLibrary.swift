@@ -227,7 +227,7 @@ final class DeviceLibrary: ObservableObject {
                 .init(catalog: catalog, id: entry.id, ipsw: firmware, sibling: sibling, bootroms: bootROMFolder,
                       guestTools: toolsFolder, jailbreak: installsCydia ? jailbreakFolder : nil, authority: authority),
                 at: destination.appendingPathComponent("base", isDirectory: true), work: converter,
-                progress: { report($0, share + (1 - share) * $1) }, boot: { try boot($0, serial: $1, stop: $2, timeout: $3) })
+                progress: { report($0, share + (1 - share) * $1) }, boot: boot)
         } catch {
             try? LightTouchDevices.remove(destination)
             throw error
@@ -349,16 +349,23 @@ final class DeviceLibrary: ObservableObject {
     }
 
     /// Runs the device while it is being set up, until it stops or its log has the text.
-    nonisolated private static func boot(_ arguments: [String], serial: URL, stop: String?, timeout: Double) throws
-        -> (exited: Bool, sawStop: Bool) {
-        try start(arguments, log: folder.appendingPathComponent("setup.log"))
+    @Sendable nonisolated private static func boot(_ run: LightTouchDevices.Run) throws -> (exited: Bool, sawStop: Bool) {
+        try start(run.arguments, log: folder.appendingPathComponent("setup.log"))
         let isFinished = { lighttouch_state() == Int32(QEMU_IOS_STATE_FINISHED.rawValue) }
-        let end = Date().addingTimeInterval(timeout)
+        let end = Date().addingTimeInterval(run.timeout)
         var sawStop = false
+        var powerdown: Date?
         while !isFinished(), !sawStop, Date() < end {
             Thread.sleep(forTimeInterval: 0.3)
-            if let stop, let log = try? String(contentsOf: serial, encoding: .isoLatin1) {
-                sawStop = log.contains(stop)
+            guard run.stop != nil || run.powerdown != nil,
+                  let log = try? String(contentsOf: run.serial, encoding: .isoLatin1) else { continue }
+            sawStop = run.stop.map(log.contains) ?? false
+            if let request = run.powerdown, powerdown == nil, log.contains(request.marker) {
+                powerdown = Date().addingTimeInterval(request.delay)
+            }
+            if let time = powerdown, Date() >= time {
+                powerdown = .distantFuture // Asking once is enough.
+                lighttouch_request_powerdown()
             }
         }
         let exited = isFinished()

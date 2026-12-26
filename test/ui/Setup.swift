@@ -28,7 +28,7 @@ func uiTestSetup(_: UnsafeMutableRawPointer?) {
                     print("\(Int(fraction * 100))% \(step)")
                     memory.step = step
                 },
-                boot: { _, _, _, _ in throw LightTouchDevices.Failure("The simulator has no engine.") })
+                boot: { _ in throw LightTouchDevices.Failure("The simulator has no engine.") })
             let arguments = try LightTouchDevices.arguments(
                 base: base, changes: device.appendingPathComponent("changes", isDirectory: true),
                 bootroms: file("UI_TEST_BOOTROMS"), serial: device.appendingPathComponent("console.log"))

@@ -7,6 +7,7 @@ The catalog is LightTouchMac/Resources/firmware-catalog.json in
 https://github.com/samhenrigold/LightTouchMac. The app shows this list. What it needs to set
 a device up comes from make-catalog.py.
 """
+import importlib
 import json
 import sys
 from urllib.parse import urlsplit
@@ -32,9 +33,8 @@ TRIED = {"n72ap-5H11a", "n18ap-7E18", "n88ap-7E18", "n45ap-4B1", "m68ap-1A543a",
 def setup(entry):
     """How the app gets the firmware, or None if it cannot set this version up."""
     source = entry["source"]
-    # The iPhone 5 needs programs in the guest that this app does not have. The other engine has the iPod's 2.1.1.
-    if source["kind"] != "ipsw" or STATUS[entry["status"]] == "planned" or entry["board"] == "n42ap" \
-            or entry["id"] == "n72ap-5F138":
+    # iOS 10 does not get through its setup in this app yet. The other engine has the iPod's 2.1.1.
+    if source["kind"] != "ipsw" or STATUS[entry["status"]] == "planned" or entry["id"] in ("n42ap-14G61", "n72ap-5F138"):
         return None
     # Only Apple itself may offer it for download. For others, the app asks for the file.
     host = urlsplit(source["url"]).hostname
@@ -47,7 +47,9 @@ def order(entry):
 
 def main(catalog_path, output_path):
     with open(catalog_path) as file:
-        entries = json.load(file)["entries"]
+        catalog = json.load(file)
+    importlib.import_module("make-catalog").add_more(catalog)
+    entries = catalog["entries"]
     unknown = {entry["board"] for entry in entries} - set(NAMES)
     if unknown:
         sys.exit(f"no name for {', '.join(sorted(unknown))}")
