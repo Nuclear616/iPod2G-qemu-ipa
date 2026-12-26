@@ -52,8 +52,8 @@
                      condition: .when(platforms: [.macOS, .linux])),
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6Builds.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6Builds.swift
-@@ -0,0 +1,49 @@
-+/// What every iOS 9 of the iPhone 5 has in it, except for 13A344, which A6RestoreCache and Activation know themselves.
+@@ -0,0 +1,22 @@
++/// What the builds of iOS 9 for the iPhone 5 have in them. A6RestoreCache and Activation know 13A344 themselves.
 +/// Both take a file only if it is the one that Apple shipped. Each value is a SHA-256 hash.
 +enum A6Builds {
 +    struct Files: Sendable {
@@ -64,39 +64,12 @@
 +    }
 +
 +    static let ios9: [String: Files] = [
-+        "13A404": Files(  // 9.0.1
-+            mobileGestalt: "f8946c1cb5178fd031ffaee896355cb7f8cb150d01541312709abc0671a08074",
-+            activation: "6f09a4c6cfc1738db32b6065c0f05d11d1604a57f5652ccb6b47d556ab3567f7"),
-+        "13A452": Files(  // 9.0.2
-+            mobileGestalt: "f8946c1cb5178fd031ffaee896355cb7f8cb150d01541312709abc0671a08074",
-+            activation: "6f09a4c6cfc1738db32b6065c0f05d11d1604a57f5652ccb6b47d556ab3567f7"),
 +        "13B143": Files(  // 9.1
 +            mobileGestalt: "be837579206a3f47e069e1f750157f705b71c24e92de08b6cf76ebf0332cb57b",
 +            activation: "48072d63107b067db1138171a361c9e122a4d212c3c0f1474b83fb15a83f9855"),
-+        "13C75": Files(  // 9.2
-+            mobileGestalt: "c69ae9c62e77b59c1c37e2bd2389d4138ad23834a33a86fa74bd5d79c82ea7ba",
-+            activation: "19b3e5ff9d60ee8babf0b90bf0db2448f12d8d20edda97a1c288267a0670c6b4"),
 +        "13D15": Files(  // 9.2.1
 +            mobileGestalt: "c69ae9c62e77b59c1c37e2bd2389d4138ad23834a33a86fa74bd5d79c82ea7ba",
 +            activation: "3444499d42922a74c77d2c2d7f2ecb8ef2e7527e65c0b19b7365e208d24f81ce"),
-+        "13E233": Files(  // 9.3
-+            mobileGestalt: "f8ce6036b25da26e9525cbe2bd9c4369ebfcce651dc6b28063d6731c6be2f28b",
-+            activation: "2d54a1edfa0d9a6f37cd02be4993371dc0d47197087d89c5fd2f242443482481"),
-+        "13E237": Files(  // 9.3
-+            mobileGestalt: "f8ce6036b25da26e9525cbe2bd9c4369ebfcce651dc6b28063d6731c6be2f28b",
-+            activation: "82236e804c4f09f4ab020b7a5a5d546c78b7221bee3efba3e3b94d4230d27063"),
-+        "13E238": Files(  // 9.3.1
-+            mobileGestalt: "f8ce6036b25da26e9525cbe2bd9c4369ebfcce651dc6b28063d6731c6be2f28b",
-+            activation: "82236e804c4f09f4ab020b7a5a5d546c78b7221bee3efba3e3b94d4230d27063"),
-+        "13F69": Files(  // 9.3.2
-+            mobileGestalt: "51d17e1430505169b27da7aba28c91aa7ff50d24d8bf9a0757fed235672573be",
-+            activation: "d5dcd090ecfa8a340b803a5e3aeef06a2412ea64422d8e65058963fa261a20af"),
-+        "13G34": Files(  // 9.3.3
-+            mobileGestalt: "51d17e1430505169b27da7aba28c91aa7ff50d24d8bf9a0757fed235672573be",
-+            activation: "cf72f522fae68186a2af8af0d81442d16b7a8a1385a4e47efb6892c48f1e5d23"),
-+        "13G35": Files(  // 9.3.4
-+            mobileGestalt: "51d17e1430505169b27da7aba28c91aa7ff50d24d8bf9a0757fed235672573be",
-+            activation: "cf72f522fae68186a2af8af0d81442d16b7a8a1385a4e47efb6892c48f1e5d23"),
 +        "13G36": Files(  // 9.3.5
 +            mobileGestalt: "51d17e1430505169b27da7aba28c91aa7ff50d24d8bf9a0757fed235672573be",
 +            activation: "ef27412b7f148feb6f588374b42997d729b6659e9ae91e6da2b1b5174151b7e5")
@@ -203,7 +176,7 @@
      /// verified unused header space. Other kernels fail closed.
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6Packages.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6Packages.swift
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,70 @@
 +// What finishes the installations of Cydia on the iPhone 5's iOS 9 (Cydia+iOS9): the IPSW's restore RAM disk with
 +// it_packages as its restore program, and a file that starts it on the finished device.
 +
@@ -213,10 +186,47 @@
 +    /// Beside the device's kboot.bin, and started like it, with the same flash
 +    public static let file = "kboot-packages.bin"
 +    static let program = "it_packages"
++    /// Stands in for the one library that dpkg's helpers need and the RAM disk lacks
++    static let iconv = "libiconv.2.dylib"
++    /// it_packages runs dpkg with the system volume as its root, and then the kernel gives it no shared cache. dyld
++    /// falls back to this folder, which is empty on iOS, for a library that it can't find by its path.
++    static let libraries = "usr/local/lib"
 +    /// What the script in place of dpkg writes to the serial port when Cydia asked it for something
 +    public static let requested = "CYDIA PACKAGES QUEUED"
 +    /// What it writes to the serial port at the end, before it turns the device off
 +    public static let done = "PACKAGES DONE"
++
++    /// Copies the RAM disk's own libraries to the system volume, but not those for the modem and the factory.
++    static func installLibraries(decrypted: URL, helpers: URL, into system: URL) throws {
++        let source = try A6RestoreBundle.restoreRAMDisk(in: decrypted)
++        let writer = try HFSPlusWriter(system)
++        do {
++            writer.owner = (0, 0)
++            try writer.makeDirectory(libraries, mode: 0o755)
++            let others = [
++                "ATCommand", "BBUpdater", "Baseband", "FDR", "H5", "QMI", "ReverseProxy", "Telephony", "TiSerial",
++                "amsupport", "authinstall", "mav_"
++            ].map { "lib" + $0 }
++            for item in try source.paths() {
++                let name = (item.path as NSString).lastPathComponent
++                guard ["usr/lib", "usr/lib/system"].contains((item.path as NSString).deletingLastPathComponent),
++                    name.hasPrefix("lib"), name.hasSuffix(".dylib"), !others.contains(where: name.hasPrefix)
++                else { continue }
++                let data = try source.contents(item.record)
++                if item.record.isSymlink {
++                    let target = String(decoding: data, as: UTF8.self)
++                    try writer.makeSymlink(libraries + "/" + name, to: (target as NSString).lastPathComponent)
++                } else {
++                    try writer.put(data, at: libraries + "/" + name, mode: 0o755)
++                }
++            }
++            try writer.put(contentsOf: helpers.appendingPathComponent(iconv), at: libraries + "/" + iconv, mode: 0o755)
++            try writer.close()
++        } catch {
++            try? writer.close()
++            throw error
++        }
++    }
 +
 +    static func write(
 +        decrypted: URL, kernel: Data, program: URL, identity: UnitIdentity, work: URL, to out: URL
@@ -278,6 +288,16 @@
          writer.owner = (0, 0)
          do {
              let build =
+@@ -56,6 +65,9 @@
+             throw error
+         }
+         try SideloadTools.install(system: result.system, helpers: helpers)
++        if cydia != nil {
++            try A6Packages.installLibraries(decrypted: decrypted, helpers: helpers, into: result.system)
++        }
+         try layout.partitionTable().write(to: out.appendingPathComponent("mbr.bin"), options: .withoutOverwriting)
+         try JSONSerialization.data(withJSONObject: fit.fits.map(\.object), options: [.prettyPrinted, .sortedKeys])
+             .write(to: out.appendingPathComponent("fit.json"))
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6RestoreBundle.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6RestoreBundle.swift
 @@ -16,6 +16,8 @@
@@ -665,7 +685,7 @@
              "itproxy-armv7", "ittrust-armv7", "libappsync.dylib"
          ]
 -        .filter { !FileManager.default.fileExists(atPath: c.o.guestTools.appendingPathComponent($0).path) }
-+        if hasCydia { programs.append(A6Packages.program) }
++        if hasCydia { programs += [A6Packages.program, A6Packages.iconv] }
 +        let missing = programs.filter {
 +            !FileManager.default.fileExists(atPath: c.o.guestTools.appendingPathComponent($0).path)
 +        }
@@ -1534,7 +1554,7 @@
  
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/Cydia+iOS9.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/Cydia+iOS9.swift
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,140 @@
 +// Cydia on iOS 9. Its system volume can't be written while it runs, and that stays so. So /usr/bin/dpkg is a script that
 +// keeps what Cydia asks for, and the real one, beside it, does that the next time the device is prepared to start: the
 +// restore RAM disk mounts the system volume for writing, as a restore does (A6Packages).
@@ -1549,6 +1569,16 @@
 +        /// Has a folder for each request: its arguments, one a line, and the packages that they name.
 +        static let queue = "private/var/lib/cydia-queue"
 +        static let installer = "usr/libexec/cydia/install-queue"
++        /// What launchd runs in place of Cydia's own startup script
++        static let starter = "usr/libexec/cydia/startup-ios9"
++        /// Left by the installer: the next start looks for new apps.
++        static let news = "private/var/lib/cydia-queue.news"
++        /// Links that Cydia makes when it starts, and each time again if it can't
++        static let links = [
++            (path: "User", target: "/var/mobile"),
++            (path: "private/etc/apt/sources.list.d/cydia.list",
++             target: "/var/mobile/Library/Caches/com.saurik.Cydia/sources.list")
++        ]
 +
 +        static let script = """
 +            #!/bin/bash
@@ -1570,7 +1600,9 @@
 +            done
 +            if [[ -z $changes || -n $DPKG_DEVICE_IS_OFF ]]; then exec "$real" "$@"; fi
 +
-+            request=$(printf '%s/%05d' "$queue" $(($(ls "$queue" 2>/dev/null | wc -l) + 1)))
++            shopt -s nullglob
++            requests=("$queue"/*/)
++            request=$(printf '%s/%05d' "$queue" $((${#requests[@]} + 1)))
 +            mkdir -p "$request" || exit 2
 +            for arg in "${args[@]}"; do
 +                if [[ $arg == *.deb && -f $arg ]]; then
@@ -1608,9 +1640,25 @@
 +            fi
 +            rm -rf "$request"
 +        done
-+        # Has Cydia's job look for new apps at the next start.
-+        rm -f /var/lib/cydia/firmware.ver
++        echo >/\(CydiaIOS9.news)
 +        exit $result
++
++        """
++
++    /// Cydia's own script writes the list of packages anew at every start, which takes minutes. Until that is done,
++    /// Cydia does it as well when it is opened, and iOS ends it for that.
++    static let cydiaStartScript = """
++        #!/bin/bash
++        export PATH=$PATH:/usr/sbin:/usr/bin:/sbin:/bin
++        news=/\(CydiaIOS9.news)
++        if [[ ! -e /var/lib/cydia/firmware.ver ]]; then
++            /usr/libexec/cydia/firmware.sh
++            echo >"$news"
++        fi
++        if [[ -e $news ]]; then
++            sbdidlaunch
++            su -c uicache mobile && rm -f "$news"
++        fi
 +
 +        """
 +
@@ -1625,6 +1673,7 @@
 +            throw FirmwareError(.internal, "Cydia bootstrap: no \(C.startup)")
 +        }
 +        job["ExecuteAllowed"] = true
++        job["ProgramArguments"] = ["/bin/bash", "/" + C.starter]
 +        let path = daemons + "/" + (C.startup as NSString).lastPathComponent
 +        try v.put(PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0), at: path, mode: 0o644)
 +        try v.remove(C.startup)
@@ -1633,11 +1682,16 @@
 +        try v.put(v.contents(at: C.dpkg), at: C.realDpkg, mode: 0o755)
 +        try v.put(Data(C.script.utf8), at: C.dpkg, mode: 0o755)
 +        try v.put(Data(cydiaQueueScript.utf8), at: C.installer, mode: 0o755)
++        try v.put(Data(cydiaStartScript.utf8), at: C.starter, mode: 0o755)
++        for link in C.links {
++            try? v.remove(link.path)
++            try v.makeSymlink(link.path, to: link.target)
++        }
 +        // An update of dpkg then writes beside the script, not over it.
 +        let known = (try? v.contents(at: C.diversions)) ?? Data()
 +        try v.put(known + Data("/\(C.dpkg)\n/\(C.realDpkg)\n:\n".utf8), at: C.diversions, mode: 0o644)
 +        try v.makeDirectory(C.queue)
-+        cydia.root += [path, C.realDpkg, C.installer, C.diversions, C.queue]
++        cydia.root += [path, C.realDpkg, C.installer, C.starter, C.diversions, C.queue] + C.links.map(\.path)
 +        return cydia
 +    }
 +}
@@ -2223,7 +2277,7 @@
      @Test func cydiaLandsBesideTheFirmwaresOwnFiles() throws {
          let dir = fm.temporaryDirectory.appendingPathComponent("ltm-cydia-\(UUID().uuidString)")
          defer { TemporaryTrees.remove(dir) }
-@@ -301,6 +316,57 @@
+@@ -301,6 +316,62 @@
          )
      }
  
@@ -2235,6 +2289,9 @@
 +        defer { TemporaryTrees.remove(dir) }
 +        let m = try firmware(in: dir, prefs: nil)
 +        let volume = MountedVolume(root: m)
++        for path in [C.dpkg, C.startup, SystemEdits.daemons + "/job"] + C.links.map(\.path) where path.contains("/") {
++            try volume.makeDirectory((path as NSString).deletingLastPathComponent)
++        }
 +        try volume.put(Data("dpkg".utf8), at: C.dpkg, mode: 0o755)
 +        try volume.put(
 +            PropertyListSerialization.data(fromPropertyList: ["Label": "Startup"], format: .xml, options: 0),
@@ -2247,6 +2304,7 @@
 +        #expect(!fm.fileExists(atPath: m.appendingPathComponent(C.startup).path))
 +        for path in [C.realDpkg, C.installer, C.queue, job] { #expect(r.root.contains(path), "\(path) is root's") }
 +        #expect(!r.root.contains(C.startup))
++        for link in C.links { #expect(volume.isSymlink(link.path)) }
 +
 +        // The same scripts, with the volume's paths in place of the device's
 +        func run(_ path: String, _ arguments: [String]) throws -> String {
@@ -2276,6 +2334,7 @@
 +        let done = try run(C.installer, []).split(separator: "\n").filter { $0.hasPrefix("dpkg:") }
 +        #expect(done == ["dpkg:--unpack \(kept)", "dpkg:--configure --pending"])
 +        #expect(try fm.contentsOfDirectory(atPath: m.appendingPathComponent(C.queue).path).isEmpty)
++        #expect(volume.exists(C.news), "the next start looks for new apps")
 +    }
 +
      /// cydo, which Cydia runs for every root operation (dpkg, the /etc/apt/sources.list.d/cydia.list link), keeps its
