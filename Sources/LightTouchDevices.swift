@@ -43,6 +43,10 @@ enum LightTouchDevices {
         var bootroms: URL
         /// Has it_keybag and it_keybag-armv6.
         var guestTools: URL
+        /// Whether to install Cydia, or Installer on version 1, which is older than Cydia.
+        var jailbreak = false
+        /// Has the key and the certificate of the authority that the engine makes certificates with.
+        var authority: URL?
     }
 
     static func entry(_ id: String, in catalog: URL) throws -> FirmwareEntry {
@@ -68,6 +72,7 @@ enum LightTouchDevices {
         var entry = try entry(source.id, in: source.catalog)
         // From version 5, the first start would lead through the setup assistant, which wants Apple's servers.
         entry.recipe?.options["skip_setup"] = true
+        if source.jailbreak { entry.recipe?.options["jailbreak"] = true }
 
         // The converter looks for these where the app of Light Touch has them, next to its helper program. There is
         // no such program here.
@@ -95,6 +100,7 @@ enum LightTouchDevices {
             entry: entry, ipsw: source.ipsw, out: work.appendingPathComponent("device", isDirectory: true),
             helper: helper, guestTools: source.guestTools)
         options.language = Locale.preferredLanguages.first
+        options.authority = try source.authority.map(certificate)
         if let id = siblingID(of: entry) {
             guard let sibling = source.sibling else { throw Failure("The firmware \(id) is missing.") }
             options.sibling = (try LightTouchDevices.entry(id, in: source.catalog), sibling)
@@ -107,6 +113,16 @@ enum LightTouchDevices {
         }
         try Task.checkCancellation()
         try manager.moveItem(at: options.out, to: destination)
+    }
+
+    /// The certificate in the engine's file with the authority: the sizes of the key and the certificate, then both
+    private static func certificate(of authority: URL) throws -> Data {
+        let data = try Data(contentsOf: authority)
+        let sizes = data.prefix(8).reduce(into: [0, 0]) { $0 = [$0[0] << 8 | $0[1] >> 24, ($0[1] << 8 | Int($1)) & 0xffff_ffff] }
+        guard data.count > 8, sizes[0] > 0, sizes[1] > 0, data.count == 8 + sizes[0] + sizes[1] else {
+            throw Failure("The file with the certificate authority is damaged.")
+        }
+        return data.suffix(sizes[1])
     }
 
     /// Turns the events of the converter into the name of a step and how much of everything is done.
@@ -145,8 +161,11 @@ enum LightTouchDevices {
     // MARK: Starting
 
     /// The arguments that start the device in the folder at base. What the guest saves goes to the folder at
-    /// changes, so without that one the device is as new.
-    static func arguments(base: URL, changes: URL, bootroms: URL, serial: URL) throws -> [String] {
+    /// changes, so without that one the device is as new. With https, the engine makes the secure connections for the
+    /// guest: roots has the certificates of today's authorities, and authority is the file of the engine's own one.
+    static func arguments(
+        base: URL, changes: URL, bootroms: URL, serial: URL, https: (roots: URL, authority: URL)? = nil
+    ) throws -> [String] {
         guard let lock = try DeviceLock.read(base: base), let board = lock.board.flatMap(Board.init(rawValue:)) else {
             throw Failure("The files of this device are incomplete. Delete it and set it up again.")
         }
@@ -159,7 +178,24 @@ enum LightTouchDevices {
             bootArgs: "amfi_allow_any_signature=1 cs_enforcement_disable=1 serial=3",
             usbAddress: nil, wifi: true, guestPackage: nil, serial: "file:" + serial.path,
             audio: ["-audio", "driver=none"],
-            netdev: BootRecipe.wifiNetdev(guestForward: "", restricted: false))
+            netdev: BootRecipe.wifiNetdev(guestForward: "", restricted: false)
+                + (https.map { ",tls-roots=\(escaped($0.roots)),tls-authority=\(escaped($0.authority))" } ?? ""))
         return arguments(configuration.argv)
     }
+
+    /// Removes files of a device, or of an attempt to set one up. The converter takes the permission to change some.
+    static func remove(_ url: URL) throws {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: url.path) else { return }
+        let contents = manager.enumerator(at: url, includingPropertiesForKeys: [.isDirectoryKey])
+        while let item = contents?.nextObject() as? URL {
+            if (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: item.path)
+            }
+        }
+        try manager.removeItem(at: url)
+    }
+
+    /// A path for an option of the engine, where a comma starts the next option
+    private static func escaped(_ file: URL) -> String { file.path.replacingOccurrences(of: ",", with: ",,") }
 }

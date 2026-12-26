@@ -52,6 +52,15 @@
                      condition: .when(platforms: [.macOS, .linux])),
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/Archive/Archive.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/Archive/Archive.swift
+@@ -66,7 +66,7 @@
+         }
+         let out = try FileHandle(forWritingTo: file)
+         defer { try? out.close() }
+-        try each(member) { try out.write(contentsOf: $0) }
++        try each(member) { chunk in try autoreleasepool { try out.write(contentsOf: chunk) } }
+     }
+ 
+     /// Runs `body` with a handle reading `member` off a pipe (a thread inflates into it); `body` should read to EOF.
 @@ -74,7 +74,7 @@
          let archive = try archive()
          let entry = try entry(member, in: archive)
@@ -61,6 +70,17 @@
              // When body stops reading early, the writer must get EPIPE, not a SIGPIPE that kills the process before
              // body's error is reported (nothing in firmwarekit ignores SIGPIPE).
              _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+@@ -86,7 +86,9 @@
+         Thread.detachNewThread {
+             let w = pipe.fileHandleForWriting
+             do {
+-                _ = try archive.extract(entry, bufferSize: Self.chunk, skipCRC32: true) { try w.write(contentsOf: $0) }
++                _ = try archive.extract(entry, bufferSize: Self.chunk, skipCRC32: true) { chunk in
++                    try autoreleasepool { try w.write(contentsOf: chunk) }
++                }
+             } catch { failure.error = error }  // EPIPE when body stopped reading: body's error wins below
+             try? w.close()
+             done.signal()
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/DiskImage/DiskImage.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/DiskImage/DiskImage.swift
 @@ -16,13 +16,6 @@
@@ -173,6 +193,14 @@
              throw FirmwareError(
                  .internal,
                  "the seal boots need --helper (LightTouchDevice); got \(c.o.helper?.path ?? "none")"
+@@ -299,6 +299,7 @@
+         }
+         var options = systemOptions
+         options.cydia = c.cydia
++        options.authority = c.o.authority
+         options.language = c.o.language
+         options.keyboards = c.o.keyboards
+         let vols = try await SystemEdits.buildK48(
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/K48NAND/K48NANDImage.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/K48NAND/K48NANDImage.swift
 @@ -153,7 +153,7 @@
@@ -195,6 +223,44 @@
              throw FirmwareError(
                  .internal,
                  "the restore boot needs --helper (LightTouchDevice); got \(c.o.helper?.path ?? "none")"
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45NAND.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45NAND.swift
+@@ -246,19 +246,22 @@
+         defer { try? f.close() }
+         var written = 0
+         for lbn in 0..<blocks {  // logical block 0 starts with the partition pages (LBA 0-2), written above
+-            let first = lbn * pagesPerSuperblock
+-            let skip = max(0, firstLBA - first)
+-            try f.seek(toOffset: UInt64((first + skip - firstLBA) * page))
+-            var data = try f.read(upToCount: (pagesPerSuperblock - skip) * page) ?? Data()
+-            data.append(Data(count: (pagesPerSuperblock - skip) * page - data.count))
+-            let bytes = [UInt8](data)
+-            for i in 0..<pagesPerSuperblock - skip {
+-                let lpn = first + skip + i
+-                try store.write(
+-                    location(lpn: lpn, banks: banks),
+-                    Array(bytes[i * page..<(i + 1) * page]) + dataSpare(lpn)
+-                )
+-                written += 1
++            // FileHandle.read returns an autoreleased NSData, and all of them together are the size of the volume.
++            try autoreleasepool {
++                let first = lbn * pagesPerSuperblock
++                let skip = max(0, firstLBA - first)
++                try f.seek(toOffset: UInt64((first + skip - firstLBA) * page))
++                var data = try f.read(upToCount: (pagesPerSuperblock - skip) * page) ?? Data()
++                data.append(Data(count: (pagesPerSuperblock - skip) * page - data.count))
++                let bytes = [UInt8](data)
++                for i in 0..<pagesPerSuperblock - skip {
++                    let lpn = first + skip + i
++                    try store.write(
++                        location(lpn: lpn, banks: banks),
++                        Array(bytes[i * page..<(i + 1) * page]) + dataSpare(lpn)
++                    )
++                    written += 1
++                }
+             }
+         }
+         try store.sync()
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45Recipe.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45Recipe.swift
 @@ -369,6 +369,7 @@
@@ -205,7 +271,20 @@
                  fit: c.fit,
                  log: c.log
              )
-@@ -423,10 +424,11 @@
+@@ -382,6 +383,12 @@
+                 derived["jailbreak"] = jb.lines
+                 owners += jb.root.map { (0, $0) }
+             }
++            if let authority = c.o.authority {
++                let (path, uid) = try TrustStore1x.install(authority, v)
++                c.log("certificate authority: /\(path), owner \(uid)")
++                derived["authority"] = path
++                owners.append((uid, path))
++            }
+             c.guestPackage = record
+             owners += owned.map { (0, $0) }
+             return (try SystemEdits.activate(v, log: c.log), removed)
+@@ -423,10 +430,11 @@
          _ v: any VolumeFiles,
          helpers: URL,
          gles: Bool,
@@ -218,7 +297,7 @@
      {
          var front = false
          var report: [String: Any] = [:]
-@@ -440,15 +442,17 @@
+@@ -440,15 +448,17 @@
          } else {
              report["gles"] = "gles off; software LayerKit"
          }
@@ -245,6 +324,83 @@
              // LK_ENABLE_OGL=1 over the stock IMG driver drives the MBX's tile accelerator, which qemu-ios doesn't
              // model: fail rather than wedge
              throw FirmwareError(
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/N45/TrustStore1x.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/N45/TrustStore1x.swift
+@@ -125,6 +125,46 @@
+         }
+     }
+ 
++    /// From 2.0 the user's trust store counts, which securityd creates on the first change of it.
++    static let userPath = "private/var/Keychains/TrustStore.sqlite3"
++
++    /// Makes `certificate` an anchor on the system volume `v` while it is prepared. Returns the path of the store and
++    /// the user to own it.
++    static func install(_ certificate: Data, _ v: any VolumeFiles) throws -> (path: String, uid: UInt32) {
++        let path = SystemEdits.majorVersion(v) < 2 ? Self.path : userPath
++        let folder = (path as NSString).deletingLastPathComponent
++        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("TrustStore-\(UUID().uuidString)")
++        defer { for suffix in ["", "-journal"] { unlink(copy.path + suffix) } }  // host file
++        if v.isFile(path) {
++            try v.contents(at: path).write(to: copy)  // host file
++        } else {
++            try createStore(copy)
++            try v.makeDirectory(folder)
++        }
++        try addAnchor(certificate, copy: copy, name: path)
++        try v.put(contentsOf: copy, at: path, mode: 0o644)  // host file
++        return (path, try v.item(at: folder)?.uid ?? 0)
++    }
++
++    /// An empty store at `url`, with the schema that securityd gives it.
++    private static func createStore(_ url: URL) throws {
++        var db: OpaquePointer?
++        defer { sqlite3_close(db) }
++        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK,  // host file
++            sqlite3_exec(
++                db,
++                """
++                PRAGMA legacy_file_format=ON;
++                CREATE TABLE tsettings(sha1 BLOB NOT NULL DEFAULT '',subj BLOB NOT NULL DEFAULT '',tset BLOB,data BLOB,PRIMARY KEY(sha1));
++                CREATE INDEX isubj ON tsettings(subj);
++                """,
++                nil,
++                nil,
++                nil
++            ) == SQLITE_OK
++        else { throw FirmwareError(.internal, "trust store: \(String(cString: sqlite3_errmsg(db)))") }
++    }
++
+     /// The device directory's record of the anchor its guest trusts (FirmwareWire.trustAnchorFile). A new
+     /// storage generation (prepared again, another edit) has another key, so the anchor is written again.
+     public static let marker = FirmwareWire.trustAnchorFile
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72NAND.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72NAND.swift
+@@ -161,14 +161,17 @@
+         var written = 0
+         let chunk = 1024
+         while n < blocks {
+-            var data = try f.read(upToCount: chunk * page) ?? Data()
+-            if data.count < chunk * page { data.append(Data(count: chunk * page - data.count)) }
+-            let bytes = [UInt8](data)
+-            for i in 0..<min(chunk, blocks - n) {
+-                let blk = bytes[i * page..<(i + 1) * page]
+-                if blk.allSatisfy({ $0 == 0 }) { continue }
+-                try store.write(predict(n + i), Array(blk) + blankSpare)
+-                written += 1
++            // FileHandle.read returns an autoreleased NSData, and all of them together are the size of the volume.
++            try autoreleasepool {
++                var data = try f.read(upToCount: chunk * page) ?? Data()
++                if data.count < chunk * page { data.append(Data(count: chunk * page - data.count)) }
++                let bytes = [UInt8](data)
++                for i in 0..<min(chunk, blocks - n) {
++                    let blk = bytes[i * page..<(i + 1) * page]
++                    if blk.allSatisfy({ $0 == 0 }) { continue }
++                    try store.write(predict(n + i), Array(blk) + blankSpare)
++                    written += 1
++                }
+             }
+             n += chunk
+         }
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72Recipe.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72Recipe.swift
 @@ -84,7 +84,7 @@
@@ -256,7 +412,19 @@
                  throw FirmwareError(
                      .internal,
                      "the keybag boot needs --helper (LightTouchDevice); got \(c.o.helper?.path ?? "none")"
-@@ -515,6 +515,17 @@
+@@ -483,6 +483,11 @@
+             report["cydia_modes"] = jb.modes
+             owners += jb.root.map { (0, $0) } + jb.mobile.map { (501, $0) }
+         }
++        if let authority = c.o.authority {
++            let (path, uid) = try TrustStore1x.install(authority, v)
++            report["authority"] = path
++            owners.append((uid, path))
++        }
+         if opt["appsync"] == true {  // patch-appsync-dylib.sh
+             let (line, job) = try SystemEdits.installAppSync(
+                 v,
+@@ -515,6 +520,17 @@
          }
          report["activation"] = try SystemEdits.activate(v, log: c.log)
          owners.append((0, SystemEdits.lockdownd))
@@ -274,7 +442,7 @@
          // mkpkg.seed: the loader and the seed package; it_boot loads the package's jobs (com.qemu.it-agent), so
          // the baked copies it provides are removed. Owners after it, for only what is left.
          // On 2.x and 3.0 the package carries only the GL front end's hook.
-@@ -548,6 +559,9 @@
+@@ -548,6 +564,9 @@
  
      /// One Fit for the iPod's baked guest tools: each proven with FitCheck.loads (sbdlicon only if the helpers have it).
      static func guestToolsFit(_ fw: FitCheck.Firmware, helpers: URL) throws -> FitCheck.Fit {
@@ -309,7 +477,16 @@
 +#endif
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/Recipe/Preparer.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/Recipe/Preparer.swift
-@@ -96,8 +96,7 @@
+@@ -68,6 +68,8 @@
+         public var language: String?
+         /// The device's keyboards (`create --keyboards`, SystemEdits.Options.keyboards); nil: the Mac's.
+         public var keyboards: [String]?
++        /// A certificate (DER) that the device trusts as an authority from its first start (TrustStore1x.install).
++        public var authority: Data?
+         public init(
+             entry: FirmwareEntry,
+             ipsw: URL,
+@@ -96,8 +98,7 @@
      static func ftlOpened(_ serial: String) -> Bool {
          serial.replacingOccurrences(of: "\n", with: "").range(of: ftlOpen, options: .regularExpression) != nil
      }
@@ -319,7 +496,7 @@
  
      /// The board's recipe, by the entry's board and recipe name.
      @concurrent public static func create(_ o: Options, emit: @escaping @Sendable (PrepareEvent) -> Void) async throws {
-@@ -153,6 +152,29 @@
+@@ -153,6 +154,29 @@
          var seconds: Double
      }
  
@@ -349,7 +526,7 @@
      static func esc(_ p: URL) -> String { p.path.replacingOccurrences(of: ",", with: ",,") }
  
      /// One `LightTouchDevice` oneshot boot of `argv` (which routes -serial to `serial`). `powerdown`: the guest is asked
-@@ -174,6 +196,29 @@
+@@ -174,6 +198,29 @@
          log: (String) -> Void,
          during: (@Sendable () throws -> Void)? = nil
      ) throws -> (OneShot, String) {
@@ -379,7 +556,7 @@
          var config: [String: Any] = [
              "boot": ["argv": argv, "environment": [String: String](), "machine": machine],
              "serialLog": serial.path, "timeout": timeout
-@@ -344,25 +389,20 @@
+@@ -344,25 +391,20 @@
          return out
      }
  
@@ -440,9 +617,117 @@
          else { throw SandboxPatch.Error.notMachO }
          let base = lowest & 0xF000_0000
          bytes = b
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/Cydia.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/Cydia.swift
+@@ -148,12 +148,20 @@
+         var entries: [String] = []
+         var special: [(path: String, mode: UInt16)] = []
+         for p in packages {
+-            entries += try tar(["-tf", p.path]).split(separator: "\n").map(Self.entryPath).filter {
+-                $0 != Cydia.excluded && !$0.hasPrefix(Cydia.excluded + "/")
+-            }
+-            for line in try tar(["-tvf", p.path]).split(separator: "\n") {
+-                if let entry = Self.specialMode(String(line)) { special.append(entry) }
+-            }
++            #if os(macOS)
++                entries += try tar(["-tf", p.path]).split(separator: "\n").map(Self.entryPath).filter {
++                    $0 != Cydia.excluded && !$0.hasPrefix(Cydia.excluded + "/")
++                }
++                for line in try tar(["-tvf", p.path]).split(separator: "\n") {
++                    if let entry = Self.specialMode(String(line)) { special.append(entry) }
++                }
++            #else
++                for member in try TarArchive(contentsOf: p).members {  // an app on iOS can't run tar
++                    guard member.path != Cydia.excluded, !member.path.hasPrefix(Cydia.excluded + "/") else { continue }
++                    entries.append(member.path)
++                    if member.kind == .file, member.mode & 0o6000 != 0 { special.append((member.path, member.mode)) }
++                }
++            #endif
+         }
+         entries = entries.filter { !$0.isEmpty }
+         let added = Set(entries.filter { !exists($0) })
+@@ -228,22 +236,24 @@
+         return (entryPath(fields[8]), mode)
+     }
+ 
+-    /// /usr/bin/tar `args`; its stdout, or an error with its stderr.
+-    private static func tar(_ args: [String]) throws -> String {
+-        let p = Process()
+-        p.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+-        p.arguments = args
+-        let out = Pipe()
+-        let err = Pipe()
+-        p.standardOutput = out
+-        p.standardError = err
+-        try p.run()
+-        let data = out.fileHandleForReading.readDataToEndOfFile()
+-        let errors = err.fileHandleForReading.readDataToEndOfFile()
+-        p.waitUntilExit()
+-        guard p.terminationStatus == 0 else {
+-            throw FirmwareError(.internal, "tar \(args.first ?? ""): \(String(decoding: errors, as: UTF8.self))")
++    #if os(macOS)
++        /// /usr/bin/tar `args`; its stdout, or an error with its stderr.
++        private static func tar(_ args: [String]) throws -> String {
++            let p = Process()
++            p.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
++            p.arguments = args
++            let out = Pipe()
++            let err = Pipe()
++            p.standardOutput = out
++            p.standardError = err
++            try p.run()
++            let data = out.fileHandleForReading.readDataToEndOfFile()
++            let errors = err.fileHandleForReading.readDataToEndOfFile()
++            p.waitUntilExit()
++            guard p.terminationStatus == 0 else {
++                throw FirmwareError(.internal, "tar \(args.first ?? ""): \(String(decoding: errors, as: UTF8.self))")
++            }
++            return String(decoding: data, as: UTF8.self)
+         }
+-        return String(decoding: data, as: UTF8.self)
+-    }
++    #endif
+ }
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/SystemEdits.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/SystemEdits.swift
-@@ -1047,7 +1047,7 @@
+@@ -60,6 +60,8 @@
+         /// (installCydia) from `cydia`, the bootstrap Cydia.bootstrap fetched.
+         public var jailbreak = false
+         public var cydia: URL?
++        /// Preparer.Options.authority
++        public var authority: Data?
+         /// The device's language, a BCP 47 tag ("fr-FR", its region the device's too); nil: the Mac's preferred
+         /// languages and region (seedLanguage).
+         public var language: String?
+@@ -248,6 +250,7 @@
+         try? fm.removeItem(at: skeleton)  // host file
+         var rootOwned: [String] = []
+         var rootModes: [(path: String, mode: UInt16)] = []
++        var trustStore: (path: String, uid: UInt32)?
+         var mobileOwned: [String] = []
+         var productMajor = 0
+         var productVersion: String?
+@@ -431,12 +434,19 @@
+                 ["usr/local", "usr/local/bin", "usr/local/lib"].filter { v.exists($0) }
+                 + jobs.map { daemons + "/" + $0 } + tools.map(\.path)
+ 
++            if let authority = o.authority {
++                let (path, uid) = try TrustStore1x.install(authority, v)
++                log("certificate authority: /\(path), owner \(uid)")
++                trustStore = (path, uid)
++            }
++
+             // /private/var skeleton for the data volume
+             try copyTree(v, "private/var", to: MountedVolume(root: skeleton), "")
+         }
+         let sys = try HFSPlusVolume(system, writable: true)
+         var n = try sys.setOwner(rootOwned, uid: 0, gid: 0) + sys.setOwner(mobileOwned, uid: 501, gid: 501)
+         for (path, mode) in rootModes { n += try sys.setOwner([path], uid: 0, gid: 0, mode: mode) }
++        if let trustStore { n += try sys.setOwner([trustStore.path], uid: trustStore.uid, gid: trustStore.uid) }
+         let owners = try sys.owners(under: "private/var")
+         let dated = try sys.normalize(after: newest, to: newest)
+         log("system volume: \(n) catalog records set to root, \(dated) dated as of the IPSW's newest file")
+@@ -1047,7 +1057,7 @@
      /// `keepingExisting` (tar -k): whatever is at a name already, a link included, stays as it is; only into a folder
      /// that is there does the copy go on.
      static func copyTree(_ src: URL, _ dst: URL, keepingExisting: Bool = false) throws {
@@ -451,7 +736,7 @@
              guard let st = try DevicePath.status(src) else { throw DevicePath.failure("copy", src, ENOENT) }
              if keepingExisting, let there = try DevicePath.kind(dst) {
                  guard there == S_IFDIR, st.st_mode & S_IFMT == S_IFDIR else { return }
-@@ -1075,7 +1075,7 @@
+@@ -1075,7 +1085,7 @@
                  try put(DevicePath.read(src), dst)
              }
              try DevicePath.setPermissions(dst, st.st_mode & 0o7777)
@@ -460,9 +745,20 @@
          #else
              guard let kind = try DevicePath.kind(src) else {
                  throw FirmwareError(.internal, "copy \(src.path): missing")
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/UDIF/RootFilesystemImage.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/UDIF/RootFilesystemImage.swift
+@@ -26,7 +26,7 @@
+                 if n < 0, errno == EINTR { continue }
+                 guard n >= 0 else { throw FirmwareError(.unsupported, "cannot read root filesystem image") }
+                 if n == 0 { break }
+-                try out.write(contentsOf: buffer.prefix(n))
++                try autoreleasepool { try out.write(contentsOf: buffer.prefix(n)) }
+             }
+             // Check the container before admitting a keyless image. The normal UDIF extraction step
+             // subsequently validates block tables, compression and partition boundaries.
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/VFDecrypt/VFDecrypt.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/VFDecrypt/VFDecrypt.swift
-@@ -100,7 +100,7 @@
+@@ -100,13 +100,13 @@
                  return Array(Data(mac.finalize()).prefix(16))
              }
              var pt = try AESCBC.crypt(Data(ct[0..<r]), iv: Data(ivs[0]), key: aesKey)
@@ -471,6 +767,13 @@
                  for i in 1..<max(chunks, 1) {
                      for j in 0..<16 { p[i * bs + j] ^= ct[i * bs - 16 + j] ^ ivs[i][j] }
                  }
+             }
+             let take = min(UInt64(r), left)
+-            try out.write(contentsOf: pt.prefix(Int(take)))
++            try autoreleasepool { try out.write(contentsOf: pt.prefix(Int(take))) }
+             left -= take
+             n += UInt32(chunks)
+         }
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/VolumeMount/DevicePath.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/VolumeMount/DevicePath.swift
 @@ -19,6 +19,18 @@

@@ -20,7 +20,11 @@ final class DeviceLibrary: ObservableObject {
     @Published private(set) var message: (id: String, text: String)?
     private var task: Task<Void, Never>?
 
-    init() { reload() }
+    init() {
+        try? LightTouchDevices.remove(Self.workFolder)
+        reload()
+        explainUnfinishedJob()
+    }
 
     /// The iPad only runs on an iPad, everything else runs on both.
     static func canRun(board: String) -> Bool {
@@ -31,6 +35,28 @@ final class DeviceLibrary: ObservableObject {
         guard canRun(board: board) else {
             throw LightTouchDevices.Failure("The iPad only runs on an iPad.")
         }
+    }
+
+    // MARK: Jobs that did not finish
+
+    /// What the app does at the moment, in case that it does not survive that
+    private static let unfinishedKey = "unfinishedJob"
+    private var lastNote = Date.distantPast
+
+    private func noteJob(_ job: Job) {
+        guard Date().timeIntervalSince(lastNote) > 0.5 else { return }
+        lastNote = Date()
+        UserDefaults.standard.set(
+            ["id": job.id, "step": job.step, "percent": String(Int(job.fraction * 100)), "memory": AppMemory.description],
+            forKey: Self.unfinishedKey)
+    }
+
+    private func explainUnfinishedJob() {
+        guard let note = UserDefaults.standard.dictionary(forKey: Self.unfinishedKey) as? [String: String],
+              let id = note["id"], let step = note["step"], let percent = note["percent"], let memory = note["memory"]
+        else { return }
+        UserDefaults.standard.removeObject(forKey: Self.unfinishedKey)
+        message = (id, "The app closed before this was ready. It was at “\(step)” (\(percent)%), and used \(memory) memory.")
     }
 
     // MARK: Files
@@ -105,12 +131,15 @@ final class DeviceLibrary: ObservableObject {
     private func report(_ id: String, _ step: String, _ fraction: Double) {
         // These arrive in no particular order.
         guard let job, job.id == id, fraction >= job.fraction else { return }
-        self.job = Job(id: id, step: step, fraction: fraction)
+        let new = Job(id: id, step: step, fraction: fraction)
+        self.job = new
+        noteJob(new)
     }
 
     private func finished(_ id: String, _ result: Result<Void, Error>, entry: FirmwareEntry, store: QEMUFileStore) {
         task = nil
         job = nil
+        UserDefaults.standard.removeObject(forKey: Self.unfinishedKey)
         UIApplication.shared.isIdleTimerDisabled = false
         let hasRun = lighttouch_state() != Int32(QEMU_IOS_STATE_IDLE.rawValue)
         if hasRun { store.needsRelaunch = true }
@@ -149,9 +178,9 @@ final class DeviceLibrary: ObservableObject {
         report: @escaping @Sendable (String, Double) -> Void
     ) async throws {
         let manager = FileManager.default
-        try? manager.removeItem(at: workFolder)
+        try LightTouchDevices.remove(workFolder)
         try manager.createDirectory(at: workFolder, withIntermediateDirectories: true)
-        defer { try? manager.removeItem(at: workFolder) }
+        defer { try? LightTouchDevices.remove(workFolder) }
         try excludeFromBackup(folder)
         try checkFreeSpace(for: entry, downloads: file == nil)
 
@@ -168,7 +197,7 @@ final class DeviceLibrary: ObservableObject {
         try unpackTools(tools)
 
         let destination = folder(of: entry.id)
-        try? manager.removeItem(at: destination)
+        try LightTouchDevices.remove(destination)
         try manager.createDirectory(at: destination, withIntermediateDirectories: true)
         do {
             let converter = workFolder.appendingPathComponent("converter", isDirectory: true)
@@ -179,7 +208,7 @@ final class DeviceLibrary: ObservableObject {
                 at: destination.appendingPathComponent("base", isDirectory: true), work: converter,
                 progress: { report($0, share + (1 - share) * $1) }, boot: { try boot($0, serial: $1, stop: $2, timeout: $3) })
         } catch {
-            try? manager.removeItem(at: destination)
+            try? LightTouchDevices.remove(destination)
             throw error
         }
     }
@@ -364,7 +393,7 @@ final class DeviceLibrary: ObservableObject {
     private func remove(_ url: URL, of id: String, done: String) {
         guard task == nil, lighttouch_state() != Int32(QEMU_IOS_STATE_RUNNING.rawValue) else { return }
         do {
-            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            try LightTouchDevices.remove(url)
             message = (id, done)
         } catch {
             message = (id, error.localizedDescription)

@@ -25,7 +25,7 @@ targets:
     info:
       path: ../../build/ui/Info.plist
       properties:
-        CFBundleShortVersionString: "0.6.1"
+        CFBundleShortVersionString: "0.6.2"
         UILaunchScreen: {}
         UIDesignRequiresCompatibility: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]

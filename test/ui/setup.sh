@@ -23,7 +23,8 @@ entries = json.load(open(sys.argv[1]))["entries"]
 print(next(e["source"]["url"] for e in entries if e["id"] == sys.argv[2]))' "$SIMCTL_CHILD_UI_TEST_CATALOG" "$id")"
     SIMCTL_CHILD_UI_TEST_SETUP="$id" xcrun simctl launch --console-pty --terminate-running-process \
         "$device" test.ui > "$WORK/log" 2>&1 || true
-    if grep -a "SETUP_TEST ready" "$WORK/log" | cut -c1-200; then
+    grep -a "SETUP_TEST memory" "$WORK/log" || true
+    if grep -a "SETUP_TEST ready" "$WORK/log" | cut -c1-200 && ! grep -aq "SETUP_TEST failed" "$WORK/log"; then
         echo "$id works"
     else
         echo "$id does not work:"

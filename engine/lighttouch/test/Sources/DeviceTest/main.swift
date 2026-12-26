@@ -2,8 +2,9 @@
 //
 // DeviceTest setup <catalog> <id> <ipsw> <boot ROMs> <guest tools> <engine> <machines.json> <new device>
 //     Sets a device up. engine is a qemu-system-arm of Light Touch's engine, and machines.json the list of its
-//     machines as LightTouchDevice prints it.
-// DeviceTest arguments <device> <boot ROMs> <serial log> <machines.json>
+//     machines as LightTouchDevice prints it. With JAILBREAK set, it gets Cydia or Installer, and it trusts
+//     the certificate authority of the engine in the file AUTHORITY.
+// DeviceTest arguments <device> <boot ROMs> <serial log> <machines.json> <root certificates> <authority>
 //     Prints the arguments to start it with, one per line.
 
 import Foundation
@@ -25,7 +26,9 @@ case "setup" where command.count == 9:
     let work = device.appendingPathComponent("work", isDirectory: true)
     try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
     try await LightTouchDevices.setUp(
-        .init(catalog: url(1), id: command[2], ipsw: url(3), bootroms: url(4), guestTools: url(5)),
+        .init(catalog: url(1), id: command[2], ipsw: url(3), bootroms: url(4), guestTools: url(5),
+              jailbreak: ProcessInfo.processInfo.environment["JAILBREAK"] != nil,
+              authority: ProcessInfo.processInfo.environment["AUTHORITY"].map(URL.init(fileURLWithPath:))),
         at: device.appendingPathComponent("base", isDirectory: true), work: work,
         progress: { print(String(format: "%3.0f%% %@", $1 * 100, $0 as NSString)) },
         boot: { arguments, serial, stop, timeout in
@@ -47,11 +50,12 @@ case "setup" where command.count == 9:
             return (exited, sawStop)
         })
     try FileManager.default.removeItem(at: work)
-case "arguments" where command.count == 5:
+case "arguments" where command.count == 7:
     try useMachines(url(4))
     let arguments = try LightTouchDevices.arguments(
         base: url(1).appendingPathComponent("base", isDirectory: true),
-        changes: url(1).appendingPathComponent("changes", isDirectory: true), bootroms: url(2), serial: url(3))
+        changes: url(1).appendingPathComponent("changes", isDirectory: true), bootroms: url(2), serial: url(3),
+        https: (url(5), url(6)))
     print(arguments.joined(separator: "\n"))
 default:
     print("See main.swift for the arguments.")
