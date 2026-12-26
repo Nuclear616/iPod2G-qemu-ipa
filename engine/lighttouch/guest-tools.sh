@@ -172,9 +172,12 @@ build_iphone5_tools() {
   # prototype does not clash with the fortified builtin; dynamic_lookup binds
   # the MIS, CF/Sec and objc symbols in the host at load.
   mkdir -p "$WORK/appsync"
+  # -not_for_dyld_shared_cache: the macOS 15 linker refuses dynamic_lookup on a
+  # dylib it deems shared-cache eligible; this opts out, as its own error says.
   if { cc6 "$CONTRIB/appsync/appsync.c" "$WORK/appsync/appsync.o" -D_FORTIFY_SOURCE=0 &&
        link6 -dylib "$WORK/appsync/libappsync.dylib" "$WORK/appsync/appsync.o" \
-         -install_name /usr/lib/libappsync.dylib -undefined dynamic_lookup &&
+         -install_name /usr/lib/libappsync.dylib -undefined dynamic_lookup \
+         -not_for_dyld_shared_cache &&
        ldid -S "$WORK/appsync/libappsync.dylib"
      } >"$WORK/appsync.log" 2>&1
   then take "$WORK/appsync/libappsync.dylib"
