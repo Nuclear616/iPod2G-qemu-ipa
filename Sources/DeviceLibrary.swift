@@ -15,6 +15,8 @@ final class DeviceLibrary: ObservableObject {
 
     /// The ones that are set up
     @Published private(set) var installed: Set<String> = []
+    /// Those of them with Cydia, or Installer
+    @Published private(set) var jailbroken: Set<String> = []
     @Published private(set) var job: Job?
     /// How the last thing that was done to a device ended
     @Published private(set) var message: (id: String, text: String)?
@@ -82,6 +84,13 @@ final class DeviceLibrary: ObservableObject {
     }
 
     nonisolated private static var bootROMFolder: URL { folder.appendingPathComponent("BootROMs", isDirectory: true) }
+    nonisolated private static var jailbreakFolder: URL { folder.appendingPathComponent("Jailbreak", isDirectory: true) }
+
+    /// Not with the devices, as it holds a private key.
+    nonisolated private static func authority() throws -> URL {
+        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+            .appendingPathComponent("devices-authority.key")
+    }
 
     nonisolated private static func hasDevice(_ id: String) -> Bool {
         FileManager.default.fileExists(atPath: folder(of: id).appendingPathComponent("base/device.lock.json").path)
@@ -90,6 +99,7 @@ final class DeviceLibrary: ObservableObject {
     private func reload() {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: Self.folder.path)) ?? []
         installed = Set(names.filter { Self.hasDevice($0) })
+        jailbroken = installed.filter { LightTouchDevices.isJailbroken(base: Self.folder(of: $0).appendingPathComponent("base")) }
     }
 
     // MARK: Setting up
@@ -110,12 +120,14 @@ final class DeviceLibrary: ObservableObject {
                 throw LightTouchDevices.Failure("\(version.name) starts once while it is set up, so enable JIT first.")
             }
             try Self.useMachines()
+            let installsCydia = store.installsCydia
             message = nil
             job = Job(id: id, step: "Starting", fraction: 0)
             UIApplication.shared.isIdleTimerDisabled = true
             task = Task { [weak self] in
                 let result = await Self.run { report in
-                    try await Self.setUp(entry, catalog: catalog, tools: tools, from: file, report: report)
+                    try await Self.setUp(
+                        entry, catalog: catalog, tools: tools, from: file, installsCydia: installsCydia, report: report)
                 } report: { step, fraction in
                     Task { @MainActor in self?.report(id, step, fraction) }
                 }
@@ -176,7 +188,7 @@ final class DeviceLibrary: ObservableObject {
     }
 
     nonisolated private static func setUp(
-        _ entry: FirmwareEntry, catalog: URL, tools: URL, from file: URL?,
+        _ entry: FirmwareEntry, catalog: URL, tools: URL, from file: URL?, installsCydia: Bool,
         report: @escaping @Sendable (String, Double) -> Void
     ) async throws {
         let manager = FileManager.default
@@ -199,6 +211,11 @@ final class DeviceLibrary: ObservableObject {
         }
         try await getBootROM(for: entry)
         try unpackTools(tools)
+        if installsCydia { try await getJailbreak(for: entry) { report("Downloading Cydia", share) } }
+        let authority = try authority()
+        guard lighttouch_prepare_authority(authority.path) else {
+            throw LightTouchDevices.Failure("The certificate for secure connections could not be created.")
+        }
 
         let destination = folder(of: entry.id)
         try LightTouchDevices.remove(destination)
@@ -208,7 +225,7 @@ final class DeviceLibrary: ObservableObject {
             try manager.createDirectory(at: converter, withIntermediateDirectories: true)
             try await LightTouchDevices.setUp(
                 .init(catalog: catalog, id: entry.id, ipsw: firmware, sibling: sibling, bootroms: bootROMFolder,
-                      guestTools: toolsFolder),
+                      guestTools: toolsFolder, jailbreak: installsCydia ? jailbreakFolder : nil, authority: authority),
                 at: destination.appendingPathComponent("base", isDirectory: true), work: converter,
                 progress: { report($0, share + (1 - share) * $1) }, boot: { try boot($0, serial: $1, stop: $2, timeout: $3) })
         } catch {
@@ -300,6 +317,26 @@ final class DeviceLibrary: ObservableObject {
         try await FirmwareInstaller.install(file, in: bootROMFolder) { _, _ in }
     }
 
+    /// Gets what the jailbreak of this version installs. It stays there for the next device.
+    nonisolated private static func getJailbreak(for entry: FirmwareEntry, downloads: () -> Void) async throws {
+        let manager = FileManager.default
+        try manager.createDirectory(at: jailbreakFolder, withIntermediateDirectories: true)
+        for file in LightTouchDevices.jailbreakFiles(for: entry) {
+            let destination = jailbreakFolder.appendingPathComponent(file.name)
+            if manager.fileExists(atPath: destination.path) {
+                if try sha1(of: destination) == file.sha1 { continue }
+                try manager.removeItem(at: destination)
+            }
+            downloads()
+            let download = workFolder.appendingPathComponent(file.name)
+            try await FileDownload.run(file.url, to: download) { _ in }
+            guard try sha1(of: download) == file.sha1 else {
+                throw LightTouchDevices.Failure("\(file.name) did not arrive intact. Try again.")
+            }
+            try manager.moveItem(at: download, to: destination)
+        }
+    }
+
     nonisolated private static var toolsFolder: URL { workFolder.appendingPathComponent("tools", isDirectory: true) }
 
     /// The app carries the programs for the guest as text, since what signs the app must not take them for its own.
@@ -381,11 +418,21 @@ final class DeviceLibrary: ObservableObject {
             guard let machine = machines.first(where: { $0.board == board }) else {
                 throw LightTouchDevices.Failure("The emulator does not have this device.")
             }
+            guard let roots = Bundle.main.url(forResource: "cacert", withExtension: "pem") else {
+                throw LightTouchDevices.Failure("This build of the app is incomplete. Install it again.")
+            }
             let folder = Self.folder(of: id)
+            let base = folder.appendingPathComponent("base", isDirectory: true)
+            if LightTouchDevices.needsForcedWiFi(base: base) {
+                unsetenv("IT_WIFI_AUTOJOIN")
+            } else {
+                setenv("IT_WIFI_AUTOJOIN", "0", 1)
+            }
             let arguments = try LightTouchDevices.arguments(
-                base: folder.appendingPathComponent("base", isDirectory: true),
+                base: base,
                 changes: folder.appendingPathComponent("changes", isDirectory: true),
-                bootroms: Self.bootROMFolder, serial: folder.appendingPathComponent("console.log"))
+                bootroms: Self.bootROMFolder, serial: folder.appendingPathComponent("console.log"),
+                https: (roots, Self.authority()))
             try Self.start(arguments, log: folder.appendingPathComponent("emulator.log"))
             message = nil
             let engine = LightTouchGuestEngine(panelSize: machine.screenPixels)

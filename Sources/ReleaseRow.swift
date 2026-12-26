@@ -26,7 +26,9 @@ struct ReleaseRow: View {
                         Text(release.version.name)
                             .font(.system(size: place == .home ? 16 : 14, weight: .bold)).foregroundStyle(.white)
                         if place != .home { Badge(of: release).label }
-                        if release.isBuiltIn { Badge.cydia.label }
+                        if release.isBuiltIn || release.version.id.map(library.jailbroken.contains) == true {
+                            Badge.cydia.label
+                        }
                     }
                     Text(details).font(.system(size: 11)).foregroundStyle(.white.opacity(0.55)).lineLimit(1)
                         .minimumScaleFactor(0.8)

@@ -1,0 +1,16 @@
+diff --git a/include/hw/arm/ipod_touch_mbx.h b/include/hw/arm/ipod_touch_mbx.h
+index 9744b84..0b693e5 100644
+--- a/include/hw/arm/ipod_touch_mbx.h
++++ b/include/hw/arm/ipod_touch_mbx.h
+@@ -75,8 +75,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(IPodTouchMBXState, IPOD_TOUCH_MBX)
+ // stream at 0xa00000 (the driver writes successive words at a rolling offset within the 64 KB window).
+ #define MBX_TA_PORT            0x800000
+ #define MBX_TA_PORT_SIZE       0x200000
++// writeTo2DSlavePort goes on 4 bytes further with every word, and back to the start after the block that passes
++// 0x10000. So the end of that block arrives beyond it.
+ #define MBX_2D_PORT            0xa00000
+-#define MBX_2D_PORT_SIZE       0x10000
++#define MBX_2D_PORT_SIZE       0x20000
+ 
+ // 2D blocks, identified by the top nibble of their header word
+ #define MBX_2D_CLIP            0x0 // count in bits 0-7, then (x0 | x1 << 16), (y0 | y1 << 16) per rectangle

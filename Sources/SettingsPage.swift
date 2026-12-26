@@ -11,7 +11,8 @@ struct SettingsPage: View {
                 pageHeader("Settings", subtitle: "FOR ALL IOS VERSIONS")
                 VStack(alignment: .leading, spacing: 12) {
                     panelTitle("INTERNET", icon: "wifi")
-                    note("The devices use the connection of this one. They join their Wi-Fi network by themselves. Only on iPhone OS 2.1.1, choose “QEMU” in the Wi-Fi settings there once.")
+                    note("The devices use the connection of this one. They join their Wi-Fi network “QEMU” by themselves. Only on iPhone OS 2.1.1, choose it in the Wi-Fi settings there once."
+                        + "\n\nThe app makes the secure connections for them, with the certificates of today. Old versions of Safari still show many modern websites wrong, or not at all.")
                 }.padding(16).background(ClassicPanel())
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -19,7 +20,8 @@ struct SettingsPage: View {
                     Toggle(isOn: $fileStore.installsCydia) {
                         Text("Install Cydia").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
                     }
-                    note("Works on iPhone OS 2.1.1 so far. Cydia is added the next time that it starts. To remove it, turn this off and erase what the device saved.")
+                    note("Every version gets Cydia while it is set up. iPhone OS 1 gets Installer, which is older. For one that you have already, delete it and get it again."
+                        + "\n\nOn iPhone OS 2.1.1, Cydia is added the next time that it starts.")
                 }.padding(16).background(ClassicPanel())
 
                 VStack(alignment: .leading, spacing: 12) {

@@ -30,6 +30,7 @@ static struct {
     uint64_t (*audio_start)(void);
     int (*audio_read)(uint64_t generation, void *buffer, int capacity, double *seconds);
     void (*use_code_memory)(void *executable, void *writable, size_t size);
+    bool (*prepare_authority)(const char *path);
 } engine;
 
 static const engine_symbol symbols[] = {
@@ -47,6 +48,7 @@ static const engine_symbol symbols[] = {
     {"qemu_ios_audio_capture_start", (void **)&engine.audio_start},
     {"qemu_ios_audio_capture_read", (void **)&engine.audio_read},
     {"qemu_ios_use_code_memory", (void **)&engine.use_code_memory},
+    {"guest_tls_prepare", (void **)&engine.prepare_authority},
 };
 static engine_library library = {
     .name = "LightTouchEngine", .symbols = symbols, .symbol_count = sizeof(symbols) / sizeof(symbols[0]),
@@ -79,6 +81,10 @@ static bool load_unused(char *error_message, size_t error_capacity) {
 
 const lighttouch_machine *lighttouch_machine_at(int index) {
     return lighttouch_load(NULL, 0) ? engine.device_info_at(index) : NULL;
+}
+
+bool lighttouch_prepare_authority(const char *path) {
+    return lighttouch_load(NULL, 0) && engine.prepare_authority(path);
 }
 
 int lighttouch_state(void) {
@@ -141,6 +147,8 @@ int lighttouch_start(int argc, const char *const *argv, const char *log,
     }
     /* iPhone OS 3 does not start without this, see BootRecipe.iPod in Light Touch. */
     setenv("IT_TVOUT_READY", "1", 1);
+    /* The name of the Wi-Fi network. The devices know it from when they were set up. */
+    setenv("IT_WIFI_SSID", "QEMU", 1);
 
     pthread_t thread;
     pthread_attr_t attributes;

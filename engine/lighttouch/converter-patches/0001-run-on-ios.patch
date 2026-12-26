@@ -531,7 +531,33 @@
          try store.sync()
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45Recipe.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45Recipe.swift
-@@ -369,6 +369,7 @@
+@@ -153,7 +153,7 @@
+         return owned + [scPrefs + "/preferences.plist", wifiPrefs]
+     }
+ 
+-    /// A device that has joined the emulator's access point before (the 88W8686 model's open "Light Touch" / "qemu-ios",
++    /// A device that has joined the emulator's access point before (the 88W8686 model's open "QEMU" / "qemu-ios",
+     /// channel 6): Wi-Fi on, and the networks remembered as the join left them, so configd auto-joins at boot.
+     static var wifiKnownNetwork: [String: Any] {
+         ["AllowEnable": true, "List of known networks": [lightTouchNetwork, qemuNetwork]]
+@@ -167,7 +167,7 @@
+         ]
+     }
+ 
+-    static var lightTouchNetwork: [String: Any] { knownNetwork(ssid: "Light Touch") }
++    static var lightTouchNetwork: [String: Any] { knownNetwork(ssid: "QEMU") }
+     static var qemuNetwork: [String: Any] { knownNetwork(ssid: "qemu-ios") }
+ 
+     let arch = "armv6"
+@@ -354,6 +354,7 @@
+             let prefs = try N72Board.bakePrefs(v, dir: user.library + "/Preferences")
+             derived["prefs"] =
+                 try Self.bakeNoIdleSleep(v, prefs: sbPrefs) ? prefs + "; SBDisableIdleSleep (no deep sleep)" : prefs
++            try SystemEdits.seedCarrier(v, in: user.library + "/Preferences")
+             if v.exists(sbPrefs) { owners.append((user.uid, sbPrefs)) }
+             if let l = try SystemEdits.seedLanguage(
+                 v,
+@@ -369,6 +370,7 @@
                  v,
                  helpers: c.o.guestTools,
                  gles: recipe.options["gles_shim"] ?? true,
@@ -539,7 +565,7 @@
                  fit: c.fit,
                  log: c.log
              )
-@@ -382,6 +383,12 @@
+@@ -382,6 +384,12 @@
                  derived["jailbreak"] = jb.lines
                  owners += jb.root.map { (0, $0) }
              }
@@ -552,7 +578,7 @@
              c.guestPackage = record
              owners += owned.map { (0, $0) }
              return (try SystemEdits.activate(v, log: c.log), removed)
-@@ -423,10 +430,11 @@
+@@ -423,10 +431,11 @@
          _ v: any VolumeFiles,
          helpers: URL,
          gles: Bool,
@@ -565,7 +591,7 @@
      {
          var front = false
          var report: [String: Any] = [:]
-@@ -440,15 +448,17 @@
+@@ -440,15 +449,17 @@
          } else {
              report["gles"] = "gles off; software LayerKit"
          }
@@ -692,7 +718,21 @@
          if opt["appsync"] == true {  // patch-appsync-dylib.sh
              let (line, job) = try SystemEdits.installAppSync(
                  v,
-@@ -515,6 +520,17 @@
+@@ -504,6 +509,7 @@
+         } else {  // Older incompatible helper inputs: bake its keys into mobile’s SpringBoard preferences
+             report["prefs"] = try Self.bakePrefs(v, dir: Self.prefs)
+         }
++        if let path = try SystemEdits.seedCarrier(v, in: Self.prefs) { owners.append((501, path)) }
+         // install_web_proxy: the PAC, and the Wi-Fi service on the system volume's /private/var
+         if opt["web_proxy"] ?? true {
+             try c.fit.check(FitCheck.webProxy(fw), required: false, outcome: "kept: the PAC is unused")
+@@ -511,10 +517,23 @@
+             owners += try SystemEdits.installPAC(v, dirs: [sc]).map { (UInt32(0), $0) }
+             try SystemEdits.seedPlist(v, sc + "/preferences.plist", SystemEdits.wifiProxyPrefs)
+             owners.append((0, sc + "/preferences.plist"))
++            try SystemEdits.seedPlist(v, sc + "/com.apple.wifi.plist", SystemEdits.knownWiFi)
++            owners.append((0, sc + "/com.apple.wifi.plist"))
+             report["web_proxy"] = "PAC /\(SystemEdits.pacPath) on the en0 Wi-Fi service"
          }
          report["activation"] = try SystemEdits.activate(v, log: c.log)
          owners.append((0, SystemEdits.lockdownd))
@@ -710,7 +750,7 @@
          // mkpkg.seed: the loader and the seed package; it_boot loads the package's jobs (com.qemu.it-agent), so
          // the baked copies it provides are removed. Owners after it, for only what is left.
          // On 2.x and 3.0 the package carries only the GL front end's hook.
-@@ -548,6 +564,9 @@
+@@ -548,6 +567,9 @@
  
      /// One Fit for the iPod's baked guest tools: each proven with FitCheck.loads (sbdlicon only if the helpers have it).
      static func guestToolsFit(_ fw: FitCheck.Firmware, helpers: URL) throws -> FitCheck.Fit {
@@ -745,16 +785,18 @@
 +#endif
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/Recipe/Preparer.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/Recipe/Preparer.swift
-@@ -68,6 +68,8 @@
+@@ -68,6 +68,10 @@
          public var language: String?
          /// The device's keyboards (`create --keyboards`, SystemEdits.Options.keyboards); nil: the Mac's.
          public var keyboards: [String]?
 +        /// A certificate (DER) that the device trusts as an authority from its first start (TrustStore1x.install).
 +        public var authority: Data?
++        /// The folder that has Cydia.files, or gets them; nil: beside the cache.
++        public var cydia: URL?
          public init(
              entry: FirmwareEntry,
              ipsw: URL,
-@@ -96,8 +98,7 @@
+@@ -96,8 +100,7 @@
      static func ftlOpened(_ serial: String) -> Bool {
          serial.replacingOccurrences(of: "\n", with: "").range(of: ftlOpen, options: .regularExpression) != nil
      }
@@ -764,7 +806,7 @@
  
      /// The board's recipe, by the entry's board and recipe name.
      @concurrent public static func create(_ o: Options, emit: @escaping @Sendable (PrepareEvent) -> Void) async throws {
-@@ -153,6 +154,29 @@
+@@ -153,6 +156,29 @@
          var seconds: Double
      }
  
@@ -794,7 +836,7 @@
      static func esc(_ p: URL) -> String { p.path.replacingOccurrences(of: ",", with: ",,") }
  
      /// One `LightTouchDevice` oneshot boot of `argv` (which routes -serial to `serial`). `powerdown`: the guest is asked
-@@ -174,6 +198,29 @@
+@@ -174,6 +200,29 @@
          log: (String) -> Void,
          during: (@Sendable () throws -> Void)? = nil
      ) throws -> (OneShot, String) {
@@ -824,7 +866,7 @@
          var config: [String: Any] = [
              "boot": ["argv": argv, "environment": [String: String](), "machine": machine],
              "serialLog": serial.path, "timeout": timeout
-@@ -344,25 +391,20 @@
+@@ -344,25 +393,20 @@
          return out
      }
  
@@ -861,6 +903,17 @@
          return rd
      }
  
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/Recipe/Recipe.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/Recipe/Recipe.swift
+@@ -166,7 +166,7 @@
+         if recipe.options["jailbreak"] == true, !(board is N45Board) {  // 1.x: no Cydia (installJailbreak1x)
+             // Cydia's bootstrap beside the decrypt cache, as the app's caches keep IPSW and Decrypted
+             c.cydia = try SystemEdits.Cydia.bootstrap(
+-                in: cacheRoot.deletingLastPathComponent().appendingPathComponent("Jailbreak"),
++                in: o.cydia ?? cacheRoot.deletingLastPathComponent().appendingPathComponent("Jailbreak"),
+                 log: c.log
+             )
+         }
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/SandboxPatch/SandboxPatch.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/SandboxPatch/SandboxPatch.swift
 @@ -271,8 +271,10 @@
@@ -887,7 +940,46 @@
          bytes = b
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/Cydia.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/Cydia.swift
-@@ -148,12 +148,20 @@
+@@ -38,11 +38,11 @@
+ 
+ extension SystemEdits {
+     public enum Cydia {
+-        static let source =
++        public static let source =
+             "https://raw.githubusercontent.com/LukeZGD/Legacy-iOS-Kit/4b0a582f4d53e105be373b495734c8ed639fd634/resources/jailbreak/"
+         /// The bootstrap, then what Legacy iOS Kit adds beside it: Substrate (cydiasubstrate.tar) and Cydia HTTPatch
+         /// (cydiahttpatch.tar).
+-        static let files = [
++        public static let files = [
+             (name: "freeze.tar.gz", sha1: "c943e5ece72b7b71da589c22663a8f9b3b3d1190"),
+             (name: "cydiasubstrate.tar", sha1: "264f47938acc09e6cc2890a3cc7c7988a6822da3"),
+             (name: "cydiahttpatch.tar", sha1: "3a1302c6294fe290c6d52186dd4fe56cda7fd661")
+@@ -66,6 +66,24 @@
+             "private/var/lib/dpkg/info/com.saurik.patcyh.extrainst_"
+         ]
+ 
++        /// Cydia 1.1.30's armv6 program with uregex_matches called from index 0 instead of -1, and nil for another
++        /// one. Both start a match at the beginning, but -1 is new in ICU 4: 2.x's ICU gave it back as
++        /// U_INDEX_OUTOFBOUNDS_ERROR, which Cydia's RegEx takes for a bug, and Cydia ended at once.
++        static func matchingFromZero(_ program: Data) -> Data? {
++            // add r2, sp, #12; mvn r1, #0; bl uregex_matches
++            let call = Data([0x0C, 0x20, 0x8D, 0xE2, 0x00, 0x10, 0xE0, 0xE3, 0xDB, 0x2B, 0x01, 0xEB])
++            var data = Data(program)
++            guard let found = data.range(of: call), data.range(of: call, in: found.upperBound..<data.count) == nil else {
++                return nil
++            }
++            let page = found.lowerBound & ~0xFFF..<min(found.lowerBound | 0xFFF, data.count - 1) + 1
++            // The signature has the SHA-1 of each page.
++            guard let hash = data.range(of: Data(Insecure.SHA1.hash(data: data[page]))) else { return nil }
++            data[found.lowerBound + 6] = 0xA0  // mov r1, #0
++            data.replaceSubrange(hash, with: Data(Insecure.SHA1.hash(data: data[page])))
++            return data
++        }
++
+         /// The bootstrap in `dir`, with the packages beside it, each downloaded there first when it is missing or
+         /// other bytes.
+         public static func bootstrap(
+@@ -148,12 +166,20 @@
          var entries: [String] = []
          var special: [(path: String, mode: UInt16)] = []
          for p in packages {
@@ -914,7 +1006,17 @@
          }
          entries = entries.filter { !$0.isEmpty }
          let added = Set(entries.filter { !exists($0) })
-@@ -228,22 +236,24 @@
+@@ -161,6 +187,9 @@
+         guard exists("Applications/Cydia.app/Cydia") else {
+             throw FirmwareError(.internal, "Cydia bootstrap: no Applications/Cydia.app/Cydia after extracting")
+         }
++        if major < 4, let cydia = Cydia.matchingFromZero(try v.contents(at: "Applications/Cydia.app/Cydia")) {
++            try v.put(cydia, at: "Applications/Cydia.app/Cydia", mode: nil)
++        }
+         // Patcyh (a Substrate extension for lsd and installd, for iOS 8.3 and later) out, as Legacy iOS Kit takes
+         // it out below 8.3: with Substrate it would load into installd beside AppSync.
+         for rel in Cydia.patcyh { try? v.remove(rel) }
+@@ -228,22 +257,24 @@
          return (entryPath(fields[8]), mode)
      }
  
@@ -975,7 +1077,7 @@
          var mobileOwned: [String] = []
          var productMajor = 0
          var productVersion: String?
-@@ -431,12 +434,19 @@
+@@ -431,12 +434,21 @@
                  ["usr/local", "usr/local/bin", "usr/local/lib"].filter { v.exists($0) }
                  + jobs.map { daemons + "/" + $0 } + tools.map(\.path)
  
@@ -984,6 +1086,8 @@
 +                log("certificate authority: /\(path), owner \(uid)")
 +                trustStore = (path, uid)
 +            }
++
++            try seedCarrier(v)
 +
              // /private/var skeleton for the data volume
              try copyTree(v, "private/var", to: MountedVolume(root: skeleton), "")
@@ -995,7 +1099,65 @@
          let owners = try sys.owners(under: "private/var")
          let dated = try sys.normalize(after: newest, to: newest)
          log("system volume: \(n) catalog records set to root, \(dated) dated as of the IPSW's newest file")
-@@ -1047,7 +1057,7 @@
+@@ -824,12 +836,10 @@
+     }
+ 
+     /// preferences.plist: the AirPort service on en0 (the unit's own shape) carrying the proxy PAC, first.
+-    /// A network service's Proxies: the web proxy's PAC.
++    /// A network service's Proxies: none. iOS QEMU has no web proxy, its network makes the secure connections itself
++    /// (net/guest-tls.c), and with the PAC every connection would try the proxy first.
+     static var pacProxies: NSDictionary {
+-        [
+-            "ExceptionsList": ["*.local", "169.254/16"], "FTPPassive": 1, "ProxyAutoConfigEnable": 1,
+-            "ProxyAutoConfigURLString": "file:///" + pacPath
+-        ]
++        ["ExceptionsList": ["*.local", "169.254/16"], "FTPPassive": 1]
+     }
+     /// What the /private/var skeleton gets before it becomes the data volume: the web proxy, the language, Setup finished, the data
+     /// ark. Nothing for timed, dated or not: a dated machine's network answers NTP in the device's own time (qemu-ios
+@@ -848,6 +858,7 @@
+     ) throws {
+         let sc = skeleton.appendingPathComponent("preferences/SystemConfiguration")
+         if o.webProxy { try seedPlist(sc.appendingPathComponent("preferences.plist"), wifiProxyPrefs) }
++        try seedPlist(sc.appendingPathComponent("com.apple.wifi.plist"), knownWiFi)
+         let language = try seedLanguage(
+             MountedVolume(root: skeleton),
+             "",
+@@ -929,6 +940,33 @@
+         return result
+     }
+ 
++    /// com.apple.wifi.plist: the emulator's network, as if the device had joined it before. It then joins it by itself,
++    /// also after it slept. The emulated chip only claims once that the device is in the network, and 2.2.1 asks for
++    /// no address when it hasn't requested that.
++    static func knownWiFi(_ d: NSMutableDictionary) {
++        let networks = "List of known networks"
++        let known = d[networks] as? [NSDictionary] ?? []
++        guard !known.contains(where: { $0["SSID_STR"] as? String == N45Board.lightTouchNetwork["SSID_STR"] as? String })
++        else { return }
++        d[networks] = known + [N45Board.lightTouchNetwork as NSDictionary]
++        if d["AllowEnable"] == nil { d["AllowEnable"] = true }
++        if d["JoinMode"] == nil { d["JoinMode"] = "Automatic" }
++    }
++
++    /// What the status bar of a device without a phone says instead of "iPod" or "iPad". A phone gets this from its
++    /// modem. Returns the file, mobile's, or nil.
++    @discardableResult static func seedCarrier(
++        _ v: any VolumeFiles, in preferences: String = "private/var/mobile/Library/Preferences"
++    ) throws -> String? {
++        guard !v.exists("Applications/MobilePhone.app"),
++            let springBoard = try? v.contents(at: "System/Library/CoreServices/SpringBoard.app/SpringBoard"),
++            springBoard.range(of: Data("SBFakeCarrier\0".utf8)) != nil
++        else { return nil }
++        let path = preferences + "/com.apple.springboard.plist"
++        try seedPlist(v, path) { $0["SBFakeCarrier"] = "QEMU" }
++        return path
++    }
++
+     static func wifiProxyPrefs(_ d: NSMutableDictionary) {
+         let svc = dict(
+             dict(d, "NetworkServices"),
+@@ -1047,7 +1085,7 @@
      /// `keepingExisting` (tar -k): whatever is at a name already, a link included, stays as it is; only into a folder
      /// that is there does the copy go on.
      static func copyTree(_ src: URL, _ dst: URL, keepingExisting: Bool = false) throws {
@@ -1004,7 +1166,7 @@
              guard let st = try DevicePath.status(src) else { throw DevicePath.failure("copy", src, ENOENT) }
              if keepingExisting, let there = try DevicePath.kind(dst) {
                  guard there == S_IFDIR, st.st_mode & S_IFMT == S_IFDIR else { return }
-@@ -1075,7 +1085,7 @@
+@@ -1075,7 +1113,7 @@
                  try put(DevicePath.read(src), dst)
              }
              try DevicePath.setPermissions(dst, st.st_mode & 0o7777)
@@ -1213,6 +1375,30 @@
 +        func terminate() {}
 +    }
 +#endif
+--- a/Packages/FirmwareKit/Tests/FirmwareKitTests/JailbreakTests.swift
++++ b/Packages/FirmwareKit/Tests/FirmwareKitTests/JailbreakTests.swift
+@@ -268,6 +268,21 @@
+         return try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+     }
+ 
++    @Test func cydiaMatchesFromIndexZeroOn2x() throws {
++        var program = Data(repeating: 7, count: 0x2800)
++        program.replaceSubrange(
++            0x1100..<0x110C,
++            with: [0x0C, 0x20, 0x8D, 0xE2, 0x00, 0x10, 0xE0, 0xE3, 0xDB, 0x2B, 0x01, 0xEB]
++        )
++        #expect(SystemEdits.Cydia.matchingFromZero(program) == nil, "a program without a hash of its page")
++        program.replaceSubrange(0x2400..<0x2414, with: Data(Insecure.SHA1.hash(data: program[0x1000..<0x2000])))
++        let patched = try #require(SystemEdits.Cydia.matchingFromZero(program))
++        #expect(patched.count == program.count)
++        #expect(patched[0x1104..<0x1108] == Data([0x00, 0x10, 0xA0, 0xE3]))
++        #expect(patched[0x2400..<0x2414] == Data(Insecure.SHA1.hash(data: patched[0x1000..<0x2000])))
++        #expect(SystemEdits.Cydia.matchingFromZero(patched) == nil, "nothing left to change")
++    }
++
+     @Test func cydiaLandsBesideTheFirmwaresOwnFiles() throws {
+         let dir = fm.temporaryDirectory.appendingPathComponent("ltm-cydia-\(UUID().uuidString)")
+         defer { TemporaryTrees.remove(dir) }
 --- a/Packages/HostRuntime/Package.swift
 +++ b/Packages/HostRuntime/Package.swift
 @@ -3,7 +3,7 @@
@@ -1224,6 +1410,26 @@
      products: [.library(name: "HostRuntime", type: .static, targets: ["HostRuntime"])],
      targets: [.target(name: "HostRuntime"), .testTarget(name: "HostRuntimeTests", dependencies: ["HostRuntime"])]
  )
+--- a/Packages/HostRuntime/Sources/HostRuntime/CarrierSettings.swift
++++ b/Packages/HostRuntime/Sources/HostRuntime/CarrierSettings.swift
+@@ -5,7 +5,7 @@
+ /// the defaults are the 3GPP test network (MCC/MNC 001/01). The validators are the modem's own rules, so a value the
+ /// panel accepts is one the modem accepts.
+ public struct CarrierSettings: Codable, Equatable, Sendable {
+-    public var carrier = "Light Touch"
++    public var carrier = "QEMU"
+     /// MCC (3 digits) + MNC (2 or 3 digits).
+     public var mccMNC = "00101"
+     public var registered = true
+@@ -77,7 +77,7 @@
+     public init(from decoder: any Decoder) throws {
+         let c = try decoder.container(keyedBy: CodingKeys.self)
+         let name = try c.decode(String.self, forKey: .carrier)
+-        carrier = name == "LightTouch" ? Self().carrier : name
++        carrier = ["LightTouch", "Light Touch"].contains(name) ? Self().carrier : name
+         mccMNC = try c.decode(String.self, forKey: .mccMNC)
+         registered = try c.decode(Bool.self, forKey: .registered)
+         simPresent = try c.decode(Bool.self, forKey: .simPresent)
 --- a/Packages/HostRuntime/Sources/HostRuntime/DeviceInfo.swift
 +++ b/Packages/HostRuntime/Sources/HostRuntime/DeviceInfo.swift
 @@ -106,6 +106,8 @@
@@ -1277,6 +1483,28 @@
 +        func terminate() {}
 +    }
 +#endif
+--- a/Packages/HostRuntime/Tests/HostRuntimeTests/CarrierSettingsTests.swift
++++ b/Packages/HostRuntime/Tests/HostRuntimeTests/CarrierSettingsTests.swift
+@@ -4,16 +4,16 @@
+ 
+ struct CarrierSettingsTests {
+     /// A device saved with the old default name ("LightTouch") gets the new one; a typed name stays.
+-    @Test func oldDefaultNameBecomesLightTouch() throws {
++    @Test func oldDefaultNameBecomesQEMU() throws {
+         func decoded(_ name: String) throws -> CarrierSettings {
+             var old = CarrierSettings()
+             old.carrier = name
+             old.bars = 2
+             return try PropertyListDecoder().decode(CarrierSettings.self, from: PropertyListEncoder().encode(old))
+         }
+-        #expect(CarrierSettings().carrier == "Light Touch")
++        #expect(CarrierSettings().carrier == "QEMU")
+         let migrated = try decoded("LightTouch")
+-        #expect(migrated.carrier == "Light Touch" && migrated.bars == 2)
++        #expect(migrated.carrier == "QEMU" && migrated.bars == 2)
+         #expect(try decoded("AT&T").carrier == "AT&T")
+         #expect(try decoded("Light Touch Mobile").carrier == "Light Touch Mobile")
+     }
 --- a/Packages/ZipArchive/Package.swift
 +++ b/Packages/ZipArchive/Package.swift
 @@ -5,7 +5,7 @@

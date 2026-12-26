@@ -2,8 +2,8 @@
 //
 // DeviceTest setup <catalog> <id> <ipsw> <boot ROMs> <guest tools> <engine> <machines.json> <new device>
 //     Sets a device up. engine is a qemu-system-arm of Light Touch's engine, and machines.json the list of its
-//     machines as LightTouchDevice prints it. With JAILBREAK set, it gets Cydia or Installer, and it trusts
-//     the certificate authority of the engine in the file AUTHORITY.
+//     machines as LightTouchDevice prints it. It gets Cydia or Installer from the folder
+//     JAILBREAK, and it trusts the certificate authority of the engine in the file AUTHORITY.
 // DeviceTest arguments <device> <boot ROMs> <serial log> <machines.json> <root certificates> <authority>
 //     Prints the arguments to start it with, one per line.
 // DeviceTest repair <the nand folder in a device's changes>
@@ -32,7 +32,7 @@ case "setup" where command.count == 9:
     try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
     try await LightTouchDevices.setUp(
         .init(catalog: url(1), id: command[2], ipsw: url(3), bootroms: url(4), guestTools: url(5),
-              jailbreak: ProcessInfo.processInfo.environment["JAILBREAK"] != nil,
+              jailbreak: ProcessInfo.processInfo.environment["JAILBREAK"].map(URL.init(fileURLWithPath:)),
               authority: ProcessInfo.processInfo.environment["AUTHORITY"].map(URL.init(fileURLWithPath:))),
         at: device.appendingPathComponent("base", isDirectory: true), work: work,
         progress: { print(String(format: "%3.0f%% %@", $1 * 100, $0 as NSString)) },

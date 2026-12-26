@@ -45,6 +45,11 @@ typedef enum {
 bool lighttouch_load(char *error_message, size_t error_capacity);
 /* The index-th machine that it emulates, or NULL after the last one. */
 const lighttouch_machine *lighttouch_machine_at(int index);
+/*
+ * Creates the file with the certificate authority for the connections of the devices, unless it exists. That way, a
+ * device can trust it from the start.
+ */
+bool lighttouch_prepare_authority(const char *path);
 
 /*
  * Starts it with these arguments on a thread of its own, unless a device runs. What the engine prints goes to the

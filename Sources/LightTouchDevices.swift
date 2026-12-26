@@ -43,8 +43,8 @@ enum LightTouchDevices {
         var bootroms: URL
         /// Has it_keybag and it_keybag-armv6.
         var guestTools: URL
-        /// Whether to install Cydia, or Installer on version 1, which is older than Cydia.
-        var jailbreak = false
+        /// Has the jailbreakFiles(for:), to install Cydia, or Installer on version 1, which is older than Cydia.
+        var jailbreak: URL?
         /// Has the key and the certificate of the authority that the engine makes certificates with.
         var authority: URL?
     }
@@ -60,6 +60,28 @@ enum LightTouchDevices {
 
     static func siblingID(of entry: FirmwareEntry) -> String? { entry.recipe?.keybagRamdiskFrom }
 
+    struct JailbreakFile {
+        let name: String
+        let url: URL
+        let sha1: String
+    }
+
+    static func jailbreakFiles(for entry: FirmwareEntry) -> [JailbreakFile] {
+        guard isVersion1(entry) else {
+            return SystemEdits.Cydia.files.map {
+                JailbreakFile(name: $0.name, url: URL(string: SystemEdits.Cydia.source + $0.name)!, sha1: $0.sha1)
+            }
+        }
+        let name = "Installer-2.63.zip"
+        return [JailbreakFile(
+            name: name,
+            url: URL(string: "https://raw.githubusercontent.com/samhenrigold/lighttouchmac/"
+                + "d3d53f39ebc7f15261319d8e7efac6bb5c189a50/build-support/jailbreak/\(name)")!,
+            sha1: "fc170f683dfacf658ac75aecc7ee19dbd59dadcd")]
+    }
+
+    private static func isVersion1(_ entry: FirmwareEntry) -> Bool { entry.version.hasPrefix("1.") }
+
     /// Makes the files of a device in the folder at destination. work must be empty, and on the same volume.
     /// boot runs the engine with these arguments. It ends it when the log at serial has the text to stop at.
     static func setUp(
@@ -72,7 +94,7 @@ enum LightTouchDevices {
         var entry = try entry(source.id, in: source.catalog)
         // From version 5, the first start would lead through the setup assistant, which wants Apple's servers.
         entry.recipe?.options["skip_setup"] = true
-        if source.jailbreak { entry.recipe?.options["jailbreak"] = true }
+        if source.jailbreak != nil { entry.recipe?.options["jailbreak"] = true }
 
         // The converter looks for these where the app of Light Touch has them, next to its helper program. There is
         // no such program here.
@@ -98,7 +120,7 @@ enum LightTouchDevices {
 
         var options = Preparer.Options(
             entry: entry, ipsw: source.ipsw, out: work.appendingPathComponent("device", isDirectory: true),
-            helper: helper, guestTools: source.guestTools)
+            helper: helper, guestTools: work.appendingPathComponent("guest/tools", isDirectory: true))
         options.language = Locale.preferredLanguages.first
         options.authority = try source.authority.map(certificate)
         if let id = siblingID(of: entry) {
@@ -106,6 +128,22 @@ enum LightTouchDevices {
             options.sibling = (try LightTouchDevices.entry(id, in: source.catalog), sibling)
         }
         try manager.createDirectory(at: options.out, withIntermediateDirectories: true)
+
+        // It looks for Installer next to the tools.
+        try manager.createDirectory(at: options.guestTools, withIntermediateDirectories: true)
+        for name in try manager.contentsOfDirectory(atPath: source.guestTools.path) {
+            try manager.copyItem(
+                at: source.guestTools.appendingPathComponent(name), to: options.guestTools.appendingPathComponent(name))
+        }
+        options.cydia = source.jailbreak
+        if let jailbreak = source.jailbreak, isVersion1(entry) {
+            let folder = work.appendingPathComponent("guest/jailbreak", isDirectory: true)
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            for file in jailbreakFiles(for: entry) {
+                try manager.copyItem(
+                    at: jailbreak.appendingPathComponent(file.name), to: folder.appendingPathComponent(file.name))
+            }
+        }
 
         let tracker = Tracker(progress)
         try await VolumeMount.$backend.withValue(.writer) {
@@ -158,7 +196,18 @@ enum LightTouchDevices {
         }
     }
 
+    /// Whether the device in the folder at base got Cydia or Installer
+    static func isJailbroken(base: URL) -> Bool { (try? DeviceLock.read(base: base))?.jailbroken ?? false }
+
     // MARK: Starting
+
+    /// Whether the emulated Wi-Fi chip should claim after a while that the device is in the network, though it did not
+    /// ask for that. Before version 3, the device then never asks for an address. All those join by themselves anyway,
+    /// as they know the network from when they were set up, or once it was chosen in the settings.
+    static func needsForcedWiFi(base: URL) -> Bool {
+        let version = (try? DeviceLock.read(base: base))?.productVersion ?? ""
+        return (Int(version.prefix { $0 != "." }) ?? 3) >= 3
+    }
 
     /// The arguments that start the device in the folder at base. What the guest saves goes to the folder at
     /// changes, so without that one the device is as new. With https, the engine makes the secure connections for the
@@ -182,7 +231,8 @@ enum LightTouchDevices {
             usbAddress: nil, wifi: true, guestPackage: nil, serial: "file:" + serial.path,
             audio: ["-audio", "driver=none"],
             netdev: BootRecipe.wifiNetdev(guestForward: "", restricted: false)
-                + (https.map { ",tls-roots=\(escaped($0.roots)),tls-authority=\(escaped($0.authority))" } ?? ""))
+                + (https.map { ",tls-roots=\(escaped($0.roots)),tls-authority=\(escaped($0.authority))" } ?? ""),
+            carrier: CarrierSettings())
         return arguments(configuration.argv)
     }
 

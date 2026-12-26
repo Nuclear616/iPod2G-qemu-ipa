@@ -1,0 +1,61 @@
+diff --git a/hw/arm/bcm_fullmac.c b/hw/arm/bcm_fullmac.c
+index 4878220..8646c6a 100644
+--- a/hw/arm/bcm_fullmac.c
++++ b/hw/arm/bcm_fullmac.c
+@@ -311,6 +311,12 @@ static void sdio_send_assoc_events(BCMFullmacState *s)
+     sdpcm_send_event(s, WLC_E_LINK, 0, WLC_EVENT_MSG_LINK);
+ }
+ 
++/*
++ * How long a join takes. AppleBCM4325 (2.2.1) only expects the events of a join once its WLC_SET_SSID has returned.
++ * It missed the ones that came before that, and 10 seconds later gave the join up ("Join Watchdog fired").
++ */
++#define JOIN_NS (50 * SCALE_MS)
++
+ /*
+  * A real join. The driver picked this network out of the scan results and is
+  * asking the dongle to associate with it; reporting the association back as
+@@ -333,12 +339,18 @@ static void sdio_handle_set_ssid(BCMFullmacState *s, const uint8_t *payload,
+     if (n == 0) {
+         trace_sdio("[SDIO] WLC_SET_SSID with no SSID: leaving the network\n");
+         s->associated = false;
++        s->join_requested = false;
+         sdpcm_send_event(s, WLC_E_LINK, 0, 0);
+         return;
+     }
+ 
+     trace_sdio("[SDIO] WLC_SET_SSID '%s': associating\n", ssid);
+-    sdio_send_assoc_events(s);
++    if (s->join_timer) {
++        s->join_requested = true;
++        timer_mod(s->join_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + JOIN_NS);
++    } else {
++        sdio_send_assoc_events(s);
++    }
+ }
+ 
+ /*
+@@ -356,6 +368,11 @@ static void sdio_autojoin(void *opaque)
+ {
+     BCMFullmacState *s = (BCMFullmacState *)opaque;
+ 
++    if (s->join_requested) {
++        s->join_requested = false;
++        sdio_send_assoc_events(s);
++        return;
++    }
+     if (s->associated) {
+         return;
+     }
+diff --git a/include/hw/net/bcm_fullmac.h b/include/hw/net/bcm_fullmac.h
+index 1336fd6..ff12e28 100644
+--- a/include/hw/net/bcm_fullmac.h
++++ b/include/hw/net/bcm_fullmac.h
+@@ -204,6 +204,7 @@ typedef struct BCMFullmacState {
+     NICState *nic;
+     NICConf conf;
+     QEMUTimer *scan_timer, *join_timer;
++    bool join_requested;     /* the driver waits for the events of a join */
+     uint8_t bssid[6];
+     char country[3];
+     uint32_t toe, toe_ol;
