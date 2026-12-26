@@ -16,7 +16,7 @@ index d69e407..f70e62d 100644
              qatomic_set(&cpu->idle, false);
          }
 diff --git a/hw/arm/gles-framebuffer-fetch.h b/hw/arm/gles-framebuffer-fetch.h
-index 3c50ee1..83c55cc 100644
+index 3c50ee1..0f4d64e 100644
 --- a/hw/arm/gles-framebuffer-fetch.h
 +++ b/hw/arm/gles-framebuffer-fetch.h
 @@ -26,6 +26,7 @@ typedef struct {
@@ -83,6 +83,15 @@ index 3c50ee1..83c55cc 100644
  {
      GLint kind, object, width = 0, height = 0, format = GL_RGBA8;
      glGetFramebufferAttachmentParameterivEXT(
+@@ -265,7 +299,7 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
+             GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE_EXT, &face);
+ #ifdef GLES_HOST_ANGLE
+         GLESAngleTexMeta *m = angle_current
+-            ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER(((GLuint)object << 4) | (unsigned)level))
++            ? g_hash_table_lookup(angle_current->tex_meta, gles_angle_tex_key(object, level))
+             : NULL;
+         if (m) {
+             width = m->w;
 @@ -298,6 +332,17 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
              GL_RENDERBUFFER_EXT, GL_RENDERBUFFER_INTERNAL_FORMAT_EXT, &format);
          glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, saved);
@@ -90,7 +99,7 @@ index 3c50ee1..83c55cc 100644
 +#ifdef GLES_HOST_ANGLE
 +    /* The texture stays as large as the largest framebuffer: CoreAnimation takes turns between two in every frame. */
 +    GLESAngleTexMeta *fm = angle_current && gh.feedback_tex
-+        ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER((gh.feedback_tex << 4) | 0u))
++        ? g_hash_table_lookup(angle_current->tex_meta, gles_angle_tex_key(gh.feedback_tex, 0))
 +        : NULL;
 +    GLint fb_width = width, fb_height = height;
 +    if (fm && width > 0 && height > 0 && fm->ifmt == format) {
@@ -302,8 +311,56 @@ index 3c50ee1..83c55cc 100644
              ok = false;
              break;
          }
+diff --git a/hw/arm/gles-host-angle.c.inc b/hw/arm/gles-host-angle.c.inc
+index 7fa03cd..79a22cf 100644
+--- a/hw/arm/gles-host-angle.c.inc
++++ b/hw/arm/gles-host-angle.c.inc
+@@ -46,6 +46,12 @@ typedef struct {
+     GLsizei w, h;
+     GLint ifmt;
+ } GLESAngleTexMeta;
++/* The host's own textures are named from 0x40000001: in 32 bits, that one's key was the key of the guest's texture 1. */
++static gpointer gles_angle_tex_key(GLuint name, GLint level)
++{
++    QEMU_BUILD_BUG_ON(sizeof(uintptr_t) < 8);
++    return (gpointer)(((uintptr_t)name << 4) | (unsigned)level);
++}
+ typedef struct GLESAngleContext {
+     EGLContext context;
+     EGLSurface surface;
+@@ -464,7 +470,7 @@ static void gles_angle_DeleteTextures(GLsizei n, const GLuint *names)
+         }
+         g_hash_table_remove(angle_current->rect_size, GUINT_TO_POINTER(names[i]));
+         for (unsigned lvl = 0; lvl < 13; lvl++) {
+-            g_hash_table_remove(angle_current->tex_meta, GUINT_TO_POINTER((names[i] << 4) | lvl));
++            g_hash_table_remove(angle_current->tex_meta, gles_angle_tex_key(names[i], lvl));
+         }
+     }
+     glDeleteTextures(n, names);
+@@ -544,7 +550,7 @@ static void gles_angle_tex_meta_set(GLenum target, GLint level, GLsizei w, GLsiz
+     if (!name) return;
+     GLESAngleTexMeta *m = g_new(GLESAngleTexMeta, 1);
+     m->w = w; m->h = h; m->ifmt = ifmt;
+-    g_hash_table_replace(angle_current->tex_meta, GUINT_TO_POINTER((name << 4) | (unsigned)level), m);
++    g_hash_table_replace(angle_current->tex_meta, gles_angle_tex_key(name, level), m);
+ }
+ static void gles_angle_rect_sized(GLenum target, GLint level, GLsizei w, GLsizei h)
+ {
+diff --git a/hw/arm/gles-host-snapshot.c.inc b/hw/arm/gles-host-snapshot.c.inc
+index ffab11b..5befd04 100644
+--- a/hw/arm/gles-host-snapshot.c.inc
++++ b/hw/arm/gles-host-snapshot.c.inc
+@@ -682,7 +682,7 @@ static void snap_put_textures(SnapW *w)
+             GLint wd = 0, ht = 0, ifmt = 0;
+ #ifdef GLES_HOST_ANGLE
+             GLESAngleTexMeta *meta = angle_current
+-                ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER((name << 4) | (unsigned)lvl))
++                ? g_hash_table_lookup(angle_current->tex_meta, gles_angle_tex_key(name, lvl))
+                 : NULL;
+             if (!meta || meta->w <= 0 || meta->h <= 0) break;
+             wd = meta->w;
 diff --git a/hw/arm/gles-host.c b/hw/arm/gles-host.c
-index 811c097..2c67633 100644
+index 811c097..deeff70 100644
 --- a/hw/arm/gles-host.c
 +++ b/hw/arm/gles-host.c
 @@ -5453,6 +5453,31 @@ static ram_addr_t gles_ram_block_end(ram_addr_t ram)
@@ -378,6 +435,15 @@ index 811c097..2c67633 100644
              done += n;
          }
      }
+@@ -7420,7 +7436,7 @@ static bool gles_fbo_color_size(uint32_t guest_fbo, GLint *w, GLint *h)
+                                                  GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL_EXT, &level);
+ #ifdef GLES_HOST_ANGLE
+         GLESAngleTexMeta *m = angle_current
+-            ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER(((GLuint)name << 4) | (unsigned)level))
++            ? g_hash_table_lookup(angle_current->tex_meta, gles_angle_tex_key(name, level))
+             : NULL;
+         if (m) {
+             *w = m->w;
 @@ -7960,7 +7976,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
      case GLES_OP_CAPABILITIES:
          return gles_a6 ? gles_fetch_capabilities() | GLES_CAP_MAP_BUFFER | GLES_CAP_NATIVE_DISPATCH |
