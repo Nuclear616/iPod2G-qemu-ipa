@@ -30,7 +30,6 @@ targets:
     info:
       path: build/Info.plist
       properties:
-        CFBundleName: iOS QEMU
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UIFileSharingEnabled: true

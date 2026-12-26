@@ -212,6 +212,8 @@ jobs:
           test -d "$APP"
           mkdir -p build/Payload
           cp -R "$APP" build/Payload/
+          # Xcode puts the name of the product there, whatever project.yml says.
+          plutil -replace CFBundleName -string "iOS QEMU" build/Payload/iPod2GQEMU.app/Info.plist
           cd build
           zip -r iOS-QEMU-unsigned.ipa Payload
 
