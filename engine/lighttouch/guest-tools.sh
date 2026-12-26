@@ -170,7 +170,10 @@ build_iphone5_tools() {
 
   # AppSync as a single armv7 dylib: fortify off so appsync.c's own memcpy
   # prototype does not clash with the fortified builtin; dynamic_lookup binds
-  # the MIS, CF/Sec and objc symbols in the host at load.
+  # the MIS, CF/Sec and objc symbols in the host at load. appsync-launch is the
+  # armv7 launcher (launcher.c, its own naked _start, entered at __start): 9.0's
+  # launchd filters the job's DYLD_INSERT_LIBRARIES, so it sets it and execs the
+  # installation service. Both land in usr/lib and usr/libexec on the device.
   mkdir -p "$WORK/appsync"
   # -not_for_dyld_shared_cache: the macOS 15 linker refuses dynamic_lookup on a
   # dylib it deems shared-cache eligible; this opts out, as its own error says.
@@ -178,9 +181,12 @@ build_iphone5_tools() {
        link6 -dylib "$WORK/appsync/libappsync.dylib" "$WORK/appsync/appsync.o" \
          -install_name /usr/lib/libappsync.dylib -undefined dynamic_lookup \
          -not_for_dyld_shared_cache &&
-       ldid -S "$WORK/appsync/libappsync.dylib"
+       ldid -S "$WORK/appsync/libappsync.dylib" &&
+       cc6 "$CONTRIB/appsync/launcher.c" "$WORK/appsync/appsync-launch.o" &&
+       link6 -execute "$WORK/appsync/appsync-launch" "$WORK/appsync/appsync-launch.o" -e __start &&
+       ldid -S "$WORK/appsync/appsync-launch"
      } >"$WORK/appsync.log" 2>&1
-  then take "$WORK/appsync/libappsync.dylib"
+  then take "$WORK/appsync/libappsync.dylib" "$WORK/appsync/appsync-launch"
   else missed appsync "$WORK/appsync.log"
   fi
 
