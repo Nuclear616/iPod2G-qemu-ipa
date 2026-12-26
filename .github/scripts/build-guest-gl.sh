@@ -29,11 +29,13 @@ ln -s "$SDK/usr/include" "$WORK/sdk/usr/include"
     printf '%s\n' ___divsi3 ___modsi3 ___udivsi3 ___umodsi3 ___divdi3 ___moddi3 ___udivdi3 ___umoddi3 \
       ___fixdfdi ___fixsfdi ___fixunsdfdi ___fixunssfdi ___floatdidf ___floatdisf ___floatundidf ___floatundisf
   } | sort -u | sed 's/$/,/'
-  echo "      ${BINDER-dyld_stub_binder,} ___dso_handle ]"
+  echo '      dyld_stub_binder ]'
   echo '...'
 } > "$WORK/sdk/usr/lib/libSystem.tbd"
 
-# Headers of the compiler itself, which the old SDK had among its own
+# - The headers of the compiler itself, which the old SDK had among its own.
+# - Today's linker would leave calls for dyld to bind when they are first made, in a way that iPhone OS 2 does not know,
+#   and add a table for Apple's shared cache.
 python3 - "$CONTRIB/gles-public/build.sh" "$(xcrun clang -print-resource-dir)/include" <<'PY'
 import pathlib, sys
 path, headers = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -42,8 +44,10 @@ old = "-D_FORTIFY_SOURCE=0"
 if text.count(old) != 1:
     sys.exit("gles-public/build.sh has changed")
 text = text.replace(old, f"{old} -isystem '{headers}'")
-import os
-path.write_text(text.replace("-compatibility_version 1.0", os.environ.get("LINK", "") + " -compatibility_version 1.0"))
+old = "-compatibility_version 1.0"
+if text.count(old) != 1:
+    sys.exit("gles-public/build.sh has changed")
+path.write_text(text.replace(old, f"-bind_at_load -not_for_dyld_shared_cache {old}"))
 PY
 ARMV6_SDK="$WORK/sdk" bash "$CONTRIB/gles-public/build.sh" "$OUTPUT/OpenGLES"
 cp "$CONTRIB/../include/hw/arm/guest-services/gles-names.h" "$OUTPUT/"

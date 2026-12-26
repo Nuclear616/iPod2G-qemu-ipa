@@ -1,0 +1,36 @@
+name: Build the guest's OpenGL ES
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - ".github/scripts/build-guest-gl.sh"
+      - ".github/workflows/build-guest-gl.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  guest:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: samhenrigold/qemu-ios
+          ref: 5cf978107abc26e3a5cb60996b964c0ad39424ef
+          path: upstream-lighttouch
+          sparse-checkout: |
+            contrib
+            include/hw/arm/guest-services
+          submodules: false
+      - run: |
+          brew install ldid
+          bash .github/scripts/build-guest-gl.sh upstream-lighttouch build/guest-gl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-gl
+          path: build/guest-gl
+          if-no-files-found: error
+          retention-days: 14
