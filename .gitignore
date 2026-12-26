@@ -4,3 +4,4 @@ upstream-qemu-ios/
 upstream-utm/
 __pycache__/
 .DS_Store
+upstream-lighttouch/

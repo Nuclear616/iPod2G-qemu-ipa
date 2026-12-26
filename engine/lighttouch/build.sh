@@ -111,7 +111,8 @@ FRAMEWORK="$OUTPUT/$NAME.framework"
 rm -rf "$FRAMEWORK"
 mkdir -p "$FRAMEWORK"
 cp "$BUILD/$NAME" "$FRAMEWORK/$NAME"
-xcrun strip -x "$FRAMEWORK/$NAME"
+xcrun strip -x "$FRAMEWORK/$NAME" 2> /dev/null
+codesign -f -s - "$FRAMEWORK/$NAME"  # Whoever installs the app signs it again.
 cat > "$FRAMEWORK/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

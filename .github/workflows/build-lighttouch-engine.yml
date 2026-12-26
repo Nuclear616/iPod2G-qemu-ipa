@@ -93,3 +93,33 @@ jobs:
             build/lighttouch-build.log
           if-no-files-found: warn
           retention-days: 14
+
+  # What runs once inside the guest.
+  guest-tools:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout app repository
+        uses: actions/checkout@v4
+
+      - name: Checkout the engine of LightTouch
+        uses: actions/checkout@v4
+        with:
+          repository: samhenrigold/qemu-ios
+          ref: 5cf978107abc26e3a5cb60996b964c0ad39424ef
+          path: upstream-lighttouch
+          sparse-checkout: contrib
+          submodules: false
+
+      - name: Build the guest tools
+        run: |
+          brew install ldid
+          bash engine/lighttouch/guest-tools.sh upstream-lighttouch build/lighttouch-guest-tools
+
+      - name: Upload the guest tools
+        uses: actions/upload-artifact@v4
+        with:
+          name: lighttouch-guest-tools
+          path: build/lighttouch-guest-tools/
+          if-no-files-found: error
+          retention-days: 14
