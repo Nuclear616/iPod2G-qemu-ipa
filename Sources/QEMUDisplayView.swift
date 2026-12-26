@@ -161,12 +161,30 @@ private final class DisplayLinkProxy: NSObject {
     @objc func tick() { view?.refresh() }
 }
 
+/// The click of a real button, made by the phone's haptic engine: one when it goes down and a lighter one when it
+/// comes back up. A device without that engine, such as an iPad, does nothing.
+@MainActor
+private enum ButtonClick {
+    private static let engine = UIImpactFeedbackGenerator(style: .rigid)
+
+    /// Wakes the haptic engine, so that the next click comes without a delay.
+    static func prepare() { engine.prepare() }
+
+    static func play(down: Bool) {
+        engine.impactOccurred(intensity: down ? 1 : 0.6)
+        engine.prepare()
+    }
+}
+
 /// A hardware button which stays pressed for as long as the finger is down, so
 /// that long presses (power off, icon rearranging) work as on the device.
+@MainActor
 struct HardwareButton<Label: View>: View {
     let engine: GuestEngine
     let button: qemu_ios_button
     let name: String
+    /// Whether it can be felt.
+    var clicks = false
     @ViewBuilder let label: () -> Label
     @State private var isPressed = false
 
@@ -177,6 +195,7 @@ struct HardwareButton<Label: View>: View {
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { _ in setPressed(true) }
                 .onEnded { _ in setPressed(false) })
+            .onAppear { if clicks { ButtonClick.prepare() } }
             .onDisappear { setPressed(false) }
             .accessibilityElement()
             .accessibilityLabel(name)
@@ -191,6 +210,7 @@ struct HardwareButton<Label: View>: View {
         guard pressed != isPressed else { return }
         isPressed = pressed
         engine.send(button, down: pressed)
+        if clicks { ButtonClick.play(down: pressed) }
     }
 }
 
@@ -233,7 +253,7 @@ struct EmulatorScreen: View {
                     }
                 }
 
-            HardwareButton(engine: engine, button: QEMU_IOS_BUTTON_HOME, name: "Home") {
+            HardwareButton(engine: engine, button: QEMU_IOS_BUTTON_HOME, name: "Home", clicks: true) {
                 ZStack {
                     Circle().fill(LinearGradient(colors: [Color(white: 0.05), Color(white: 0.2)],
                                                  startPoint: .top, endPoint: .bottom))
