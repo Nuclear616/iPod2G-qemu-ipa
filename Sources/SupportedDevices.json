@@ -1063,16 +1063,14 @@
     "status": "runs",
     "id": "n90ap-10B329",
     "setup": "download",
-    "size": 938891219
+    "size": 938891219,
+    "tried": true
    },
    {
     "version": "7.0",
     "build": "11A4372q",
     "status": "runs",
-    "prerelease": "beta 1",
-    "id": "n90ap-11A4372q",
-    "setup": "file",
-    "size": 1147045272
+    "prerelease": "beta 1"
    },
    {
     "version": "7.0",
@@ -1107,42 +1105,27 @@
    {
     "version": "7.0",
     "build": "11A465",
-    "status": "runs",
-    "id": "n90ap-11A465",
-    "setup": "download",
-    "size": 1201795093
+    "status": "runs"
    },
    {
     "version": "7.0.2",
     "build": "11A501",
-    "status": "untested",
-    "id": "n90ap-11A501",
-    "setup": "download",
-    "size": 1202285197
+    "status": "untested"
    },
    {
     "version": "7.0.3",
     "build": "11B511",
-    "status": "runs",
-    "id": "n90ap-11B511",
-    "setup": "download",
-    "size": 1201639385
+    "status": "runs"
    },
    {
     "version": "7.0.4",
     "build": "11B554a",
-    "status": "untested",
-    "id": "n90ap-11B554a",
-    "setup": "download",
-    "size": 1201639929
+    "status": "untested"
    },
    {
     "version": "7.0.6",
     "build": "11B651",
-    "status": "runs",
-    "id": "n90ap-11B651",
-    "setup": "download",
-    "size": 1201645522
+    "status": "runs"
    },
    {
     "version": "7.1",
@@ -1171,26 +1154,17 @@
    {
     "version": "7.1",
     "build": "11D169",
-    "status": "runs",
-    "id": "n90ap-11D169",
-    "setup": "download",
-    "size": 1204820437
+    "status": "runs"
    },
    {
     "version": "7.1.1",
     "build": "11D201",
-    "status": "runs",
-    "id": "n90ap-11D201",
-    "setup": "download",
-    "size": 1204690621
+    "status": "runs"
    },
    {
     "version": "7.1.2",
     "build": "11D257",
-    "status": "runs",
-    "id": "n90ap-11D257",
-    "setup": "download",
-    "size": 1204958925
+    "status": "runs"
    }
   ]
  },
@@ -1570,7 +1544,8 @@
     "status": "runs",
     "id": "n72ap-8C148",
     "setup": "download",
-    "size": 363553480
+    "size": 363553480,
+    "tried": true
    }
   ]
  },
@@ -2292,7 +2267,8 @@
     "status": "runs",
     "id": "n81ap-10B500",
     "setup": "download",
-    "size": 888894104
+    "size": 888894104,
+    "tried": true
    }
   ]
  },

@@ -77,9 +77,9 @@ struct DevicesPage: View {
                 pageHeader("Devices", subtitle: "MODELS AND IOS VERSIONS")
                 VStack(alignment: .leading, spacing: 11) {
                     panelTitle("HOW IT WORKS", icon: "checklist")
-                    Text("“Get” downloads the firmware from Apple and turns it into a device, which takes a few minutes. Keep the app open. For “Open”, Apple does not offer the firmware, so you need to have the file.")
-                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.65))
-                        .fixedSize(horizontal: false, vertical: true)
+                    step(1, "Tap a model to see its iOS versions.")
+                    step(2, "“Get” downloads a version from Apple and sets it up. That takes a few minutes, so keep the app open. “Open” asks for the firmware file, as Apple does not offer that version.")
+                    step(3, "Enable JIT, then tap “Start”. For another version, close and reopen the app first.")
                     legend(.tried, "Started in tests of this app’s emulator.")
                     legend(.new, "Runs in Light Touch, but was not tried here.")
                     if showsAll {
@@ -269,6 +269,14 @@ struct DevicesPage: View {
 
     private func label(_ badge: Badge) -> some View {
         Text(badge.title).font(.system(size: 9, weight: .heavy, design: .monospaced)).foregroundStyle(badge.color)
+    }
+
+    private func step(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("\(number)").font(.system(size: 11, weight: .heavy, design: .monospaced)).foregroundStyle(.orange)
+            Text(text).font(.system(size: 11)).foregroundStyle(.white.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func legend(_ badge: Badge, _ text: String) -> some View {

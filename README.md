@@ -38,7 +38,19 @@ The app does not contain firmware. **Download the files** gets the three images 
 
 ## Devices and versions
 
-The app starts one device so far, the iPod touch 2G with iPhone OS 2.1.1. The **Devices** page lists the others that [Light Touch](https://github.com/samhenrigold/LightTouchMac) by Sam Henri Gold runs with [its emulator](https://github.com/samhenrigold/qemu-ios), which this app is moving to: from the original iPhone and iPod touch to the iPhone 4, the iPad and iOS 10 on the iPhone 5. `guest/make-device-list.py` makes `Sources/SupportedDevices.json` for that page from Light Touch's catalog.
+The app has two emulators. The one on the **Boot** page runs the iPod touch 2G with iPhone OS 2.1.1, with Cydia, 8 GB and current certificates. Most of this file is about that one. The other is [the emulator](https://github.com/samhenrigold/qemu-ios) of [Light Touch](https://github.com/samhenrigold/LightTouchMac) by Sam Henri Gold. It runs what is on the **Devices** page: from the original iPhone and iPod touch with iPhone OS 1 to the iPhone 4, the iPod touch 4G and the iPad.
+
+**Get** downloads the firmware from Apple, checks it, and turns it into a device on the iPhone itself, with Light Touch's converter. Where Apple does not offer a version, **Open** takes the file from you. Versions from 4.0 start once during that, to create the keys for their data, so they need JIT then. An iPhone runs all devices but the iPad, which needs an iPad. iOS lets each emulator start only once until the app is reopened.
+
+| Where | What |
+| --- | --- |
+| `engine/lighttouch/build.sh`, `patches` | Builds the emulator as a framework that the app loads when it needs it |
+| `engine/lighttouch/prepare-converter.sh`, `converter-patches` | What makes Light Touch's converter run on iOS |
+| `Sources/LightTouchDevices.swift` | Sets devices up and puts the arguments for the emulator together |
+| `engine/lighttouch/test` | Runs that same file on Linux |
+| `guest/make-catalog.py`, `guest/make-device-list.py` | Make the app's catalogs from Light Touch's |
+
+Versions marked **TRIED** were set up and started that way on Linux. Light Touch runs the others marked **NEW**, but nobody tried them with this app.
 
 ## Cydia
 
@@ -62,8 +74,9 @@ The **Build IPA with iOS QEMU Runtime** workflow compiles the QEMU ARM runtime a
 
 ## Current limitations
 
-- Storage, secure connections and Cydia have been tested with the headless Linux build, not on a device yet.
-- Only iPhone OS 2.1.1 (5F138) starts.
+- Storage, secure connections, Cydia and everything on the Devices page have been tested with the headless Linux build, not on a device yet.
+- Cydia and the current certificates are only for the iPod on the Boot page.
+- The iPhone 5 of Light Touch is not in the app, since it needs its graphics driver in the guest.
 - The NAND target is 8 GiB raw capacity; usable guest space is lower after firmware and reserved blocks.
 
 Firmware and device dumps should be supplied by the user and handled in accordance with applicable law.
@@ -72,6 +85,7 @@ Firmware and device dumps should be supplied by the user and handled in accordan
 
 - QEMU source: https://github.com/devos50/qemu-ios
 - Branch: `ipod_touch_2g`
+- Light Touch: https://github.com/samhenrigold/LightTouchMac and https://github.com/samhenrigold/qemu-ios, under the GPL. The workflows name the versions that the app uses.
 - The upstream source and licenses are included in the engine build source.
 
 <!-- ChatGPT GitHub write-permission check -->

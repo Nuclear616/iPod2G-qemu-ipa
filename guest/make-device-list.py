@@ -25,7 +25,8 @@ NAMES = {
 # What Light Touch says about a version, and what the app calls it
 STATUS = {"available": "runs", "experimental": "runs", "untested": "untested", "coming_soon": "planned"}
 # These were set up and started with this app's files, see engine/lighttouch/test
-TRIED = {"n72ap-5H11a", "n18ap-7E18", "n88ap-7E18", "n45ap-4B1", "m68ap-1A543a", "k48ap-7B500"}
+TRIED = {"n72ap-5H11a", "n18ap-7E18", "n88ap-7E18", "n45ap-4B1", "m68ap-1A543a", "k48ap-7B500",
+         "n81ap-10B500", "n72ap-8C148", "n90ap-10B329"}
 
 
 def setup(entry):
@@ -33,7 +34,7 @@ def setup(entry):
     source = entry["source"]
     # The iPhone 5 needs programs in the guest that this app does not have. The other engine has the iPod's 2.1.1.
     if source["kind"] != "ipsw" or STATUS[entry["status"]] == "planned" or entry["board"] == "n42ap" \
-            or entry["id"] == "n72ap-5F138":
+            or entry["id"] == "n72ap-5F138" or int(entry["version"].split(".")[0]) >= 7:  # 7 was not tried yet
         return None
     # Only Apple itself may offer it for download. For others, the app asks for the file.
     host = urlsplit(source["url"]).hostname

@@ -117,7 +117,7 @@ final class DeviceLibrary: ObservableObject {
         reload()
         switch result {
         case .success:
-            message = (id, hasRun ? "Ready. Close and reopen the app, then start it." : "Ready to start.")
+            message = (id, hasRun ? "Ready. Close and reopen the app, enable JIT again, then start it." : "Ready to start.")
         case let .failure(error):
             if error is CancellationError || (error as? URLError)?.code == .cancelled {
                 message = nil
@@ -192,7 +192,7 @@ final class DeviceLibrary: ObservableObject {
     }
 
     nonisolated private static func checkFreeSpace(for entry: FirmwareEntry, downloads: Bool) throws {
-        let needed = (entry.estimates?.peakBytes ?? 0) + (downloads ? entry.source.bytes ?? 0 : 0)
+        let needed = entry.estimates.peakBytes + (downloads ? entry.source.bytes ?? 0 : 0)
         let free = try folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             .volumeAvailableCapacityForImportantUsage ?? .max
         guard free >= needed else {
@@ -326,7 +326,7 @@ final class DeviceLibrary: ObservableObject {
         do {
             try Self.check(board: board)
             guard !store.needsRelaunch else {
-                throw LightTouchDevices.Failure("Close and reopen the app to start a device again.")
+                throw LightTouchDevices.Failure("Close and reopen the app first, and enable JIT again.")
             }
             guard store.jitAvailable else { throw LightTouchDevices.Failure(store.jitDescription) }
             let machines = try Self.machines()
