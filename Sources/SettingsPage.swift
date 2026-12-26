@@ -20,7 +20,7 @@ struct SettingsPage: View {
                     Toggle(isOn: $fileStore.installsCydia) {
                         Text("Install Cydia").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
                     }
-                    note("Every version gets Cydia while it is set up. iPhone OS 1 gets Installer, which is older. For one that you have already, delete it and get it again."
+                    note("Every version gets Cydia while it is set up. iPhone OS 1 gets Installer, which is older, and whose packages are no longer online. For a version that you have already, delete it and get it again."
                         + "\n\nOn iPhone OS 2.1.1, Cydia is added the next time that it starts.")
                 }.padding(16).background(ClassicPanel())
 

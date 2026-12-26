@@ -697,7 +697,15 @@
          }
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72Recipe.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72Recipe.swift
-@@ -84,7 +84,7 @@
+@@ -29,6 +29,7 @@
+     static let openGLES = "System/Library/Frameworks/OpenGLES.framework/OpenGLES"
+     static let prefs = "private/var/mobile/Library/Preferences"
+     static let agentJob = "System/Library/LaunchDaemons/com.qemu.it-agent.plist"
++    static let launchdCommands = "private/etc/launchd.conf"
+     static let fstabRW = "/dev/disk0s1 / hfs rw 0 1\n"
+     /// set-sound-defaults.py: the five Sounds switches of a new device.
+     static var soundDefaults: [(String, [String: Any])] {
+@@ -84,7 +85,7 @@
          helper = c.o.helper
          bootrom = Self.bootromPath(helper: helper)
          if dataProtection {
@@ -706,19 +714,26 @@
                  throw FirmwareError(
                      .internal,
                      "the keybag boot needs --helper (LightTouchDevice); got \(c.o.helper?.path ?? "none")"
-@@ -483,6 +483,11 @@
+@@ -482,6 +483,18 @@
+             report["cydia"] = jb.cydia
              report["cydia_modes"] = jb.modes
              owners += jb.root.map { (0, $0) } + jb.mobile.map { (501, $0) }
-         }
++            // Substrate's install script writes a command to this file that starts it early in every later boot. 4.2.1
++            // then waits forever at the Apple logo, but on this board only. So keep it from doing so. A version from
++            // Cydia would write the file as well. Without it, Substrate only runs until the device restarts.
++            if !v.exists(Self.launchdCommands) {
++                try v.makeDirectory(Self.launchdCommands)
++                owners.append((0, Self.launchdCommands))
++            }
++        }
 +        if let authority = c.o.authority {
 +            let (path, uid) = try TrustStore1x.install(authority, v)
 +            report["authority"] = path
 +            owners.append((uid, path))
-+        }
+         }
          if opt["appsync"] == true {  // patch-appsync-dylib.sh
              let (line, job) = try SystemEdits.installAppSync(
-                 v,
-@@ -504,6 +509,7 @@
+@@ -504,6 +517,7 @@
          } else {  // Older incompatible helper inputs: bake its keys into mobile’s SpringBoard preferences
              report["prefs"] = try Self.bakePrefs(v, dir: Self.prefs)
          }
@@ -726,7 +741,7 @@
          // install_web_proxy: the PAC, and the Wi-Fi service on the system volume's /private/var
          if opt["web_proxy"] ?? true {
              try c.fit.check(FitCheck.webProxy(fw), required: false, outcome: "kept: the PAC is unused")
-@@ -511,10 +517,23 @@
+@@ -511,10 +525,23 @@
              owners += try SystemEdits.installPAC(v, dirs: [sc]).map { (UInt32(0), $0) }
              try SystemEdits.seedPlist(v, sc + "/preferences.plist", SystemEdits.wifiProxyPrefs)
              owners.append((0, sc + "/preferences.plist"))
@@ -750,7 +765,7 @@
          // mkpkg.seed: the loader and the seed package; it_boot loads the package's jobs (com.qemu.it-agent), so
          // the baked copies it provides are removed. Owners after it, for only what is left.
          // On 2.x and 3.0 the package carries only the GL front end's hook.
-@@ -548,6 +567,9 @@
+@@ -548,6 +575,9 @@
  
      /// One Fit for the iPod's baked guest tools: each proven with FitCheck.loads (sbdlicon only if the helpers have it).
      static func guestToolsFit(_ fw: FitCheck.Firmware, helpers: URL) throws -> FitCheck.Fit {

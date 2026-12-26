@@ -58,13 +58,17 @@ Versions marked **TESTED** were set up and started that way on Linux. Light Touc
 
 ## Cydia
 
-**Settings → Install Cydia** is on by default, and puts Cydia 1.1.27 and what it needs on the iPod the next time that it starts. The home screen can restart once after that, while Cydia finishes installing itself. Unsigned programs run, since the images already turn off the signature checks of the kernel.
+**Settings → Install Cydia** is on by default. Light Touch's emulator gets it while a version is set up: Cydia 1.1.30 from iPhone OS 2 on, with Substrate from 3 to 6, and Nullriver's Installer on iPhone OS 1. The servers that Installer had its packages from are gone. The app downloads all this from the repositories of [Legacy iOS Kit](https://github.com/LukeZGD/Legacy-iOS-Kit) and Light Touch, and checks the SHA-1 hashes. On the iPod touch 2G, Substrate does not start again after a restart, because iOS 4.2.1 then hangs at the Apple logo.
+
+The rest of this section is about iPhone OS 2.1.1. There, it puts Cydia 1.1.27 and what it needs on the iPod the next time that it starts. The home screen can restart once after that, while Cydia finishes installing itself. Unsigned programs run, since the images already turn off the signature checks of the kernel.
 
 `guest/make-cydia.py` packs this when the app gets built, from Saurik's own packages with the hashes in `guest/cydia-packages.txt`. It changes two places in Cydia, which otherwise quits at once on iPhone OS 2 and after the emulator was closed at a bad time. It also skips the step that moves folders to another partition, keeps APT's cache in a folder which the iPod empties when it starts, and gives this Cydia a version above all others, as a complete upgrade would otherwise replace it with one that quits at once. Where that already happened, starting the iPod with a new version of the app repairs it, and keeps the other packages.
 
 ## Internet
 
 The guest sees an open Wi-Fi network named **QEMU**, which shares the connection of the device through QEMU's user networking. Choose it once in the guest's Settings → Wi-Fi. The guest can open connections, but nothing can connect to it from outside.
+
+The devices of Light Touch's emulator know that network from when they are set up, and trust the certificate authority of the app. `engine/lighttouch/patches/0005-net-make-the-secure-connections-of-the-guest.patch` makes their secure connections in the same way.
 
 `engine/patches/0009-ipod-touch-emulate-the-wi-fi-chip.patch` emulates the BCM4325 chip for Apple's own driver.
 
@@ -79,7 +83,9 @@ The **Build IPA with iOS QEMU Runtime** workflow compiles the two emulators and 
 ## Current limitations
 
 - Storage, secure connections, Cydia and the other iOS versions have been tested with the headless Linux build, not on a device yet.
-- Cydia and the current certificates are only for iPhone OS 2.1.1.
+- Devices from before version 0.7 of the app have to be set up again for Cydia and the current certificates.
+- iOS 7 does not reach the home screen yet: it needs a graphics driver in the guest.
+- The status bar still says iPod or iPad instead of QEMU on iPhone OS 2.1.1, and on those devices from iOS 4.2.
 - The iPhone 5 of Light Touch is not in the app, since it needs its graphics driver in the guest.
 - The NAND target is 8 GiB raw capacity; usable guest space is lower after firmware and reserved blocks.
 
