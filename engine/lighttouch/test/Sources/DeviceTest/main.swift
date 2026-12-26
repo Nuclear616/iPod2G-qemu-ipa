@@ -23,6 +23,37 @@ func useMachines(_ file: URL) throws {
     LightTouchDevices.use(try JSONDecoder().decode(List.self, from: Data(contentsOf: file)).machines)
 }
 
+/// Tells a running engine what the app calls its functions for.
+final class Monitor: @unchecked Sendable {
+    private let input = Pipe(), output = Pipe()
+    private let lock = NSLock()
+    private var answers = ""
+    private var asked = Date.distantPast
+
+    init(of process: Process) {
+        process.standardInput = input
+        process.standardOutput = output
+        output.fileHandleForReading.readabilityHandler = { [weak self] file in
+            let text = String(decoding: file.availableData, as: UTF8.self)
+            if text.isEmpty { file.readabilityHandler = nil }
+            self?.lock.withLock { self?.answers += text }
+        }
+        send(#"{"execute":"qmp_capabilities"}"#)
+    }
+
+    func send(_ command: String) { try? input.fileHandleForWriting.write(contentsOf: Data(command.utf8)) }
+
+    /// Asks the agent in the guest every few seconds whether the screen is locked. Only a home screen that is up knows.
+    func hasHomeScreen() -> Bool {
+        if asked.timeIntervalSinceNow < -5 {
+            asked = Date()
+            let agent = #""arguments":{"path":"/machine","property":"agent-"#
+            send(#"{"execute":"qom-get",\#(agent)result"}}{"execute":"qom-set",\#(agent)request","value":"home lockstatus\n"}}"#)
+        }
+        return lock.withLock { answers.contains(#""home 0\n"#) }
+    }
+}
+
 switch command.first {
 case "setup" where command.count == 9:
     try useMachines(url(7))
@@ -40,10 +71,8 @@ case "setup" where command.count == 9:
             print("boot: \(run.arguments.joined(separator: " "))")
             let process = Process()
             process.executableURL = engine
-            // The app calls functions of the engine instead.
             process.arguments = run.arguments.dropFirst() + ["-qmp", "stdio"]
-            let commands = Pipe()
-            process.standardInput = commands
+            let monitor = Monitor(of: process)
             try process.run()
             let end = Date().addingTimeInterval(run.timeout)
             var sawStop = false
@@ -52,20 +81,20 @@ case "setup" where command.count == 9:
                 Thread.sleep(forTimeInterval: 0.3)
                 let log = (try? String(contentsOf: run.serial, encoding: .isoLatin1)) ?? ""
                 sawStop = run.stop.map(log.contains) ?? false
-                if let request = run.powerdown, powerdown == nil, log.contains(request.marker) {
+                if let request = run.powerdown, powerdown == nil, log.contains(request.marker) || monitor.hasHomeScreen() {
                     powerdown = Date().addingTimeInterval(request.delay)
+                    print("boot: the home screen is up")
                 }
                 if let time = powerdown, Date() >= time {
                     powerdown = .distantFuture
                     print("boot: asking the device to turn itself off")
-                    commands.fileHandleForWriting.write(
-                        Data(#"{"execute":"qmp_capabilities"}{"execute":"system_powerdown"}"#.utf8))
+                    monitor.send(#"{"execute":"system_powerdown"}"#)
                 }
             }
             let exited = !process.isRunning
             if !exited { process.terminate() }
             process.waitUntilExit()
-            return (exited, sawStop)
+            return (exited, sawStop || powerdown != nil)
         })
     try FileManager.default.removeItem(at: work)
 case "arguments" where command.count == 7:

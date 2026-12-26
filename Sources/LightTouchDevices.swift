@@ -58,6 +58,12 @@ enum LightTouchDevices {
         FirmwareEntry.dataProtection(version: entry.version)
     }
 
+    /// Whether there is a Cydia, or an Installer, for this version. The one that this app has is too old for the iPhone 5.
+    static func canInstallCydia(_ entry: FirmwareEntry) -> Bool { !isPhone5(entry.board) }
+
+    /// The converter does not make it trust the authority of the engine. Its iOS can do without: it knows TLS 1.2.
+    private static func isPhone5(_ board: String?) -> Bool { board == "n42ap" }
+
     static func siblingID(of entry: FirmwareEntry) -> String? { entry.recipe?.keybagRamdiskFrom }
 
     struct JailbreakFile {
@@ -88,7 +94,7 @@ enum LightTouchDevices {
         var arguments: [String]
         var serial: URL
         var stop: String?
-        /// Asks the device to turn itself off this many seconds after its log has the marker.
+        /// Asks the device to turn itself off this many seconds after its log has the marker, or its home screen is up.
         var powerdown: (marker: String, delay: Double)?
         var timeout: Double
     }
@@ -97,13 +103,14 @@ enum LightTouchDevices {
     static func setUp(
         _ source: Source, at destination: URL, work: URL,
         progress: @escaping @Sendable (_ step: String, _ fraction: Double) -> Void,
-        boot: @escaping @Sendable (Run) throws -> (exited: Bool, sawStop: Bool)
+        boot: @escaping @Sendable (Run) throws -> (exited: Bool, sawMarker: Bool)
     ) async throws {
         let manager = FileManager.default
         var entry = try entry(source.id, in: source.catalog)
         // From version 5, the first start would lead through the setup assistant, which wants Apple's servers.
         entry.recipe?.options["skip_setup"] = true
-        if source.jailbreak != nil { entry.recipe?.options["jailbreak"] = true }
+        let jailbreak = canInstallCydia(entry) ? source.jailbreak : nil
+        if jailbreak != nil { entry.recipe?.options["jailbreak"] = true }
 
         // The converter looks for these where the app of Light Touch has them, next to its helper program. There is
         // no such program here.
@@ -125,7 +132,7 @@ enum LightTouchDevices {
             let result = try boot(Run(
                 arguments: arguments(request.argv), serial: request.serial, stop: request.stop,
                 powerdown: request.powerdown, timeout: request.timeout))
-            return .init(exited: result.exited, marker: result.sawStop, seconds: Date().timeIntervalSince(started))
+            return .init(exited: result.exited, marker: result.sawMarker, seconds: Date().timeIntervalSince(started))
         }
         defer { Preparer.inProcess = nil }
 
@@ -146,8 +153,8 @@ enum LightTouchDevices {
             try manager.copyItem(
                 at: source.guestTools.appendingPathComponent(name), to: options.guestTools.appendingPathComponent(name))
         }
-        options.cydia = source.jailbreak
-        if let jailbreak = source.jailbreak, isVersion1(entry) {
+        options.cydia = jailbreak
+        if let jailbreak, isVersion1(entry) {
             let folder = work.appendingPathComponent("guest/jailbreak", isDirectory: true)
             try manager.createDirectory(at: folder, withIntermediateDirectories: true)
             for file in jailbreakFiles(for: entry) {
@@ -233,6 +240,7 @@ enum LightTouchDevices {
         // order, and iPhone OS 1.0 damages it in the attempt, so that is done here first. If that fails, they still try.
         _ = try? N45FTL.repair(nand: changes.appendingPathComponent("nand", isDirectory: true))
         let hasNOR = FileManager.default.fileExists(atPath: base.appendingPathComponent("nor.bin").path)
+        let https = isPhone5(lock.board) ? nil : https
         let boot = try PreparedDeviceBoot.prepare(
             board: board, base: base, overlay: changes,
             writableNOR: hasNOR ? changes.appendingPathComponent("nor.bin") : nil, storageKey: nil,

@@ -120,7 +120,7 @@ final class DeviceLibrary: ObservableObject {
                 throw LightTouchDevices.Failure("\(version.name) starts once while it is set up, so enable JIT first.")
             }
             try Self.useMachines()
-            let installsCydia = store.installsCydia
+            let installsCydia = store.installsCydia && LightTouchDevices.canInstallCydia(entry)
             message = nil
             job = Job(id: id, step: "Starting", fraction: 0)
             UIApplication.shared.isIdleTimerDisabled = true
@@ -349,7 +349,7 @@ final class DeviceLibrary: ObservableObject {
     }
 
     /// Runs the device while it is being set up, until it stops or its log has the text.
-    @Sendable nonisolated private static func boot(_ run: LightTouchDevices.Run) throws -> (exited: Bool, sawStop: Bool) {
+    @Sendable nonisolated private static func boot(_ run: LightTouchDevices.Run) throws -> (exited: Bool, sawMarker: Bool) {
         try start(run.arguments, log: folder.appendingPathComponent("setup.log"))
         let isFinished = { lighttouch_state() == Int32(QEMU_IOS_STATE_FINISHED.rawValue) }
         let end = Date().addingTimeInterval(run.timeout)
@@ -360,7 +360,7 @@ final class DeviceLibrary: ObservableObject {
             guard run.stop != nil || run.powerdown != nil,
                   let log = try? String(contentsOf: run.serial, encoding: .isoLatin1) else { continue }
             sawStop = run.stop.map(log.contains) ?? false
-            if let request = run.powerdown, powerdown == nil, log.contains(request.marker) {
+            if let request = run.powerdown, powerdown == nil, log.contains(request.marker) || lighttouch_has_home_screen() {
                 powerdown = Date().addingTimeInterval(request.delay)
             }
             if let time = powerdown, Date() >= time {
@@ -376,7 +376,7 @@ final class DeviceLibrary: ObservableObject {
             guard Date() < deadline else { throw LightTouchDevices.Failure("The emulator did not stop. Reopen the app.") }
             Thread.sleep(forTimeInterval: 0.2)
         }
-        return (exited, sawStop)
+        return (exited, sawStop || powerdown != nil)
     }
 
     // MARK: Starting

@@ -42,7 +42,7 @@ QEMU cannot be initialized twice, as it never releases all that it has. So both 
 
 ## Devices and versions
 
-The app has two emulators. The first runs only iPhone OS 2.1.1 for the iPod touch 2G, with Cydia, 8 GB and current certificates. Most of this file is about that one. The other is [the emulator](https://github.com/samhenrigold/qemu-ios) of [Light Touch](https://github.com/samhenrigold/LightTouchMac) by Sam Henri Gold. It runs everything else on the **iOS Versions** page: from the original iPhone and iPod touch with iPhone OS 1 to the iPhone 4, the iPod touch 4G and the iPad.
+The app has two emulators. The first runs only iPhone OS 2.1.1 for the iPod touch 2G, with Cydia, 8 GB and current certificates. Most of this file is about that one. The other is [the emulator](https://github.com/samhenrigold/qemu-ios) of [Light Touch](https://github.com/samhenrigold/LightTouchMac) by Sam Henri Gold. It runs everything else on the **iOS Versions** page: from the original iPhone and iPod touch with iPhone OS 1 to the iPhone 4, the iPod touch 4G and the iPad, and iOS 9.0 on the iPhone 5.
 
 **Get** downloads the firmware from Apple, checks it, and turns it into a device on the iPhone itself, with Light Touch's converter. Where Apple does not offer a version, **Open** takes the file from you. Versions from 4.0 start once during that, to create the keys for their data, so they need JIT then. An iPhone runs all devices but the iPad, which needs an iPad.
 
@@ -53,13 +53,13 @@ The app has two emulators. The first runs only iPhone OS 2.1.1 for the iPod touc
 | `engine/lighttouch/prepare-converter.sh`, `converter-patches` | What makes Light Touch's converter run on iOS |
 | `Sources/LightTouchDevices.swift` | Sets devices up and puts the arguments for the emulator together |
 | `engine/lighttouch/test` | Runs that same file on Linux |
-| `guest/make-catalog.py`, `guest/make-device-list.py` | Make the app's catalogs from Light Touch's |
+| `guest/make-catalog.py`, `guest/make-device-list.py` | Make the app's catalogs from Light Touch's, and `guest/more-firmware.json` for iOS 9.0 |
 
 Versions marked **TESTED** were set up and started that way on Linux. Light Touch runs the others marked **NEW**, but nobody tried them with this app.
 
 ## Cydia
 
-**Settings → Install Cydia** is on by default. Light Touch's emulator gets it while a version is set up: Cydia 1.1.30 from iPhone OS 2 on, with Substrate from 3 to 6, and Nullriver's Installer on iPhone OS 1. The servers that Installer had its packages from are gone. The app downloads all this from the repositories of [Legacy iOS Kit](https://github.com/LukeZGD/Legacy-iOS-Kit) and Light Touch, and checks the SHA-1 hashes. On the iPod touch 2G, Substrate does not start again after a restart, because iOS 4.2.1 then hangs at the Apple logo.
+**Settings → Install Cydia** is on by default. Light Touch's emulator gets it while a version is set up: Cydia 1.1.30 from iPhone OS 2 on, except on the iPhone 5, with Substrate from 3 to 6, and Nullriver's Installer on iPhone OS 1. The servers that Installer had its packages from are gone. The app downloads all this from the repositories of [Legacy iOS Kit](https://github.com/LukeZGD/Legacy-iOS-Kit) and Light Touch, and checks the SHA-1 hashes. On the iPod touch 2G, Substrate does not start again after a restart, because iOS 4.2.1 then hangs at the Apple logo.
 
 The rest of this section is about iPhone OS 2.1.1. There, it puts Cydia 1.1.27 and what it needs on the iPod the next time that it starts. The home screen can restart once after that, while Cydia finishes installing itself. Unsigned programs run, since the images already turn off the signature checks of the kernel.
 
@@ -87,7 +87,7 @@ The **Build IPA with iOS QEMU Runtime** workflow compiles the two emulators and 
 - Devices from before version 0.7 of the app have to be set up again for Cydia and the current certificates.
 - iOS 7 is new and only 7.1.2 has been tested. Its first start takes a few minutes, and it reacts slowly for the first two or three minutes after every start, while it does its own work in the background. Its Bluetooth is off.
 - The status bar still says iPod or iPad instead of QEMU on iPhone OS 2.1.1, and on those devices from iOS 4.2.
-- The iPhone 5 of Light Touch is not in the app, since it needs its graphics driver in the guest.
+- The iPhone 5 only has iOS 9.0, and it is experimental. Setting it up downloads 1.7 GB, needs about 9 GB of free space, and starts it twice, which can take half an hour. It gets no Cydia, and makes its secure connections itself. iOS 8.0 and 10.3.4 do not work yet.
 - The NAND target is 8 GiB raw capacity; usable guest space is lower after firmware and reserved blocks.
 
 Firmware and device dumps should be supplied by the user and handled in accordance with applicable law.

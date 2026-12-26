@@ -223,6 +223,20 @@
              throw FirmwareError(
                  .internal,
                  "the restore boot needs --helper (LightTouchDevice); got \(c.o.helper?.path ?? "none")"
+@@ -251,10 +251,11 @@
+             grants: [.init(c.o.out, .readWrite)],
+             log: c.log
+         )
+-        guard r.exited, text.contains(Self.firstBootDone) else {
++        let done = r.marker || text.contains(Self.firstBootDone)
++        guard r.exited, done else {
+             throw FirmwareError(
+                 .oneshotFailed,
+-                "first boot: \(text.contains(Self.firstBootDone) ? "no clean halt" : "no Home screen") after \(Int(r.seconds)) s"
++                "first boot: \(done ? "no clean halt" : "no Home screen") after \(Int(r.seconds)) s"
+             )
+         }
+     }
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45FTL+Repair.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45FTL+Repair.swift
 @@ -0,0 +1,265 @@
@@ -821,7 +835,7 @@
  
      /// The board's recipe, by the entry's board and recipe name.
      @concurrent public static func create(_ o: Options, emit: @escaping @Sendable (PrepareEvent) -> Void) async throws {
-@@ -153,6 +156,31 @@
+@@ -153,6 +156,33 @@
          var seconds: Double
      }
  
@@ -830,11 +844,13 @@
 +        public var argv: [String], serial: URL
 +        /// The boot ends as soon as the serial log has this text, or matches this pattern.
 +        public var stop: String?, stopPattern: String?
-+        /// The guest is asked to shut down `delay` s after the serial log shows `marker`, see `oneshot`.
++        /// The guest is asked to shut down `delay` s after its Home screen is up. That is when the serial log shows
++        /// `marker`, see `oneshot`, or when the guest's agent says so: only iOS 10 has that text in its log.
 +        public var powerdown: (marker: String, delay: Double)?
 +        public var timeout: Double
 +    }
-+    /// Whether the guest shut down by itself, its log had the text to stop at, and how long it took.
++    /// Whether the guest shut down by itself, its log had the text to stop at or its Home screen was up, and how long it
++    /// took.
 +    public struct InProcessResult: Sendable {
 +        public var exited: Bool, marker: Bool, seconds: Double
 +        public init(exited: Bool, marker: Bool, seconds: Double) {
@@ -853,7 +869,7 @@
      static func esc(_ p: URL) -> String { p.path.replacingOccurrences(of: ",", with: ",,") }
  
      /// One `LightTouchDevice` oneshot boot of `argv` (which routes -serial to `serial`). `powerdown`: the guest is asked
-@@ -174,6 +202,31 @@
+@@ -174,6 +204,31 @@
          log: (String) -> Void,
          during: (@Sendable () throws -> Void)? = nil
      ) throws -> (OneShot, String) {
@@ -885,7 +901,7 @@
          var config: [String: Any] = [
              "boot": ["argv": argv, "environment": [String: String](), "machine": machine],
              "serialLog": serial.path, "timeout": timeout
-@@ -344,25 +397,20 @@
+@@ -344,25 +399,20 @@
          return out
      }
  

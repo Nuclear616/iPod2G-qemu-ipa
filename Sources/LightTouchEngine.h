@@ -62,6 +62,8 @@ int lighttouch_state(void);
 void lighttouch_request_stop(void);
 /* Asks the device to turn itself off. The engine finishes once it has. */
 void lighttouch_request_powerdown(void);
+/* Whether the home screen or the lock screen is up. Only the iPhone 5 has the program that tells. */
+bool lighttouch_has_home_screen(void);
 
 /* The rest is safe to call from any thread, and does nothing unless the engine runs. */
 

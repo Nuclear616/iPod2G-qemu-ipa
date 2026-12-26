@@ -28,6 +28,7 @@ static struct {
     void (*resume)(void);
     void (*quit)(void);
     void (*powerdown)(void);
+    char *(*agent_report)(uint64_t *serial);
     uint64_t (*audio_start)(void);
     int (*audio_read)(uint64_t generation, void *buffer, int capacity, double *seconds);
     void (*use_code_memory)(void *executable, void *writable, size_t size);
@@ -47,6 +48,7 @@ static const engine_symbol symbols[] = {
     {"qemu_ios_ui_resume", (void **)&engine.resume},
     {"qemu_ios_ui_quit", (void **)&engine.quit},
     {"qemu_ios_ui_powerdown", (void **)&engine.powerdown},
+    {"qemu_ios_agent_report", (void **)&engine.agent_report},
     {"qemu_ios_audio_capture_start", (void **)&engine.audio_start},
     {"qemu_ios_audio_capture_read", (void **)&engine.audio_read},
     {"qemu_ios_use_code_memory", (void **)&engine.use_code_memory},
@@ -179,6 +181,16 @@ void lighttouch_request_powerdown(void) {
     if (is_running()) {
         engine.powerdown();
     }
+}
+
+bool lighttouch_has_home_screen(void) {
+    /* It only answers if something has changed since the report with this number. */
+    uint64_t serial = 0;
+    char *report = is_running() ? engine.agent_report(&serial) : NULL;
+    const char *line = report ? strstr(report, "\nspringboard ") : NULL;
+    bool result = line && atoi(line + strlen("\nspringboard ")) > 0;
+    free(report);
+    return result;
 }
 
 bool lighttouch_copy_frame(void *destination, size_t capacity, qemu_ios_frame_info *info) {
