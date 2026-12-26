@@ -131,7 +131,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/lighttouch-guest-tools
-          key: lighttouch-guest-tools-${{ hashFiles('engine/lighttouch/guest-*.sh', '.github/workflows/build-lighttouch-engine.yml') }}
+          key: lighttouch-guest-tools-${{ hashFiles('engine/lighttouch/guest-*.sh', 'engine/lighttouch/guest/**', '.github/workflows/build-lighttouch-engine.yml') }}
 
       - name: Checkout the engine of LightTouch
         if: steps.tools.outputs.cache-hit != 'true'

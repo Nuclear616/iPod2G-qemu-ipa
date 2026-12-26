@@ -11,6 +11,7 @@
 # devices need in place rather than failing the build.
 set -euo pipefail
 
+HERE="$(cd "$(dirname "$0")" && pwd)"
 CONTRIB="$(cd "${1:?Pass the checked-out samhenrigold/qemu-ios source directory}" && pwd)/contrib"
 mkdir -p "${2:?Pass an output directory}"
 OUTPUT="$(cd "$2" && pwd)"
@@ -80,7 +81,12 @@ build_iphone5_tools() {
   # The recipes read the SDK by these names; the one stub serves every slice.
   export ARMV6_SDK="$sdk" IPOD_SDK="$sdk" IPAD_SDK="$sdk" LDID=ldid
 
+  # This repository's own, which finishes the installations of Cydia.
+  mkdir -p "$CONTRIB/it-packages"
+  cp "$HERE/guest/it_packages.c" "$CONTRIB/it-packages/"
+
   local sources=(
+    it-packages/it_packages.c
     it-restore/restore.c it-restore/data.c it-restore/mobilegestalt-parent.c
     it-restore/mobilegestalt-worker.c it-proxy/itproxy.c it-proxy/httpget.c
     it-proxy/ittrust.c it-agent/it_agent.c it-agent/it_typein.c
@@ -142,6 +148,16 @@ build_iphone5_tools() {
   }
 
   recipe it-restore "$WORK/it-restore" && take "$WORK/it-restore/it_initialize" "$WORK/it-restore/it_mobilegestalt"
+  local p="$WORK/packages"
+  mkdir -p "$p"
+  if { cc6 "$CONTRIB/armv6-toolchain/crt1old.c" "$p/start.o" -D_FORTIFY_SOURCE=0 &&
+       cc6 "$CONTRIB/it-packages/it_packages.c" "$p/it_packages.o" -D_FORTIFY_SOURCE=0 &&
+       link6 -execute "$p/it_packages" "$p/it_packages.o" "$p/start.o" -e _start &&
+       ldid "-S$CONTRIB/it-restore/entitlements.plist" "$p/it_packages"
+     } >"$WORK/it-packages.log" 2>&1
+  then take "$p/it_packages"
+  else missed it-packages "$WORK/it-packages.log"
+  fi
   recipe launchd-cache "$OUTPUT/launchd-cache-template" || true
   recipe it-agent && take "$CONTRIB/it-agent/it_agent"
 
