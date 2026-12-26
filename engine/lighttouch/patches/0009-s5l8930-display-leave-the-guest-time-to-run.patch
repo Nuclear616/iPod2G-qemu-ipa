@@ -16,7 +16,7 @@ index d69e407..f70e62d 100644
              qatomic_set(&cpu->idle, false);
          }
 diff --git a/hw/arm/gles-host.c b/hw/arm/gles-host.c
-index 811c097..4b53a89 100644
+index 811c097..2c67633 100644
 --- a/hw/arm/gles-host.c
 +++ b/hw/arm/gles-host.c
 @@ -5453,6 +5453,31 @@ static ram_addr_t gles_ram_block_end(ram_addr_t ram)
@@ -91,6 +91,15 @@ index 811c097..4b53a89 100644
              done += n;
          }
      }
+@@ -7960,7 +7976,7 @@ static int64_t gles_host_call_1(CPUState *cpu, uint32_t slot, uint32_t ctx,
+     case GLES_OP_CAPABILITIES:
+         return gles_a6 ? gles_fetch_capabilities() | GLES_CAP_MAP_BUFFER | GLES_CAP_NATIVE_DISPATCH |
+                                  GLES_CAP_FENCE_FINISH
+-                       : 0;
++                       : gles_fetch_capabilities();   /* 7.x's CoreAnimation draws a blend mode as a plain layer without */
+     case GLES_OP_BIND_SURFACE:      /* the ninth word, when a shim sends it, is the IOSurface ID */
+         return argc == 8 || argc == 9 ? gles_bind_surface(cpu, a, argc == 9 ? a[8] : 0) : -1;
+     case GLES_OP_SET_ERROR:
 diff --git a/hw/arm/guest-gles.c b/hw/arm/guest-gles.c
 index 1fda6f5..ca42da6 100644
 --- a/hw/arm/guest-gles.c
