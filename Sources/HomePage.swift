@@ -17,14 +17,7 @@ struct HomePage: View {
         ScrollView {
             VStack(spacing: 18) {
                 pageHeader("iOS QEMU", subtitle: "RUN CLASSIC IOS VERSIONS")
-                if fileStore.needsRelaunch {
-                    VStack(alignment: .leading, spacing: 10) {
-                        panelTitle("REOPEN THE APP", icon: "arrow.clockwise")
-                        note("iOS lets the app start one device each time it is opened. Close the app in the app switcher, open it again, and enable JIT.")
-                    }.padding(16).background(ClassicPanel())
-                } else {
-                    jit
-                }
+                jit
 
                 VStack(alignment: .leading, spacing: 16) {
                     panelTitle("MY IOS VERSIONS", icon: "square.stack.3d.up.fill")
@@ -44,8 +37,8 @@ struct HomePage: View {
                 VStack(alignment: .leading, spacing: 10) {
                     panelTitle("HOW IT WORKS", icon: "questionmark.circle.fill")
                     step(1, "Get an iOS version. It becomes a device of its own, with its own apps and settings.")
-                    step(2, "Enable JIT. The app needs that each time it is opened.")
-                    step(3, "Tap Start. For another version, close and reopen the app first.")
+                    step(2, "Enable JIT. It stays on until you close the app.")
+                    step(3, "Tap Start. For another version, stop this one with ✕ at the top and start the other.")
                 }.padding(16).background(ClassicPanel())
             }.padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 24)
         }

@@ -1,4 +1,5 @@
-/* Stands in for Sources/QEMURuntime.c and the engine, which only exist for real devices. */
+/* Stands in for Sources/QEMURuntime.c, Sources/JIT.c and the engines, which only exist for real devices. */
+#include "EngineLibrary.h"
 #include "QEMURuntime.h"
 
 #include <dispatch/dispatch.h>
@@ -17,6 +18,14 @@ __attribute__((constructor)) static void begin(void) {
 qemu_ios_jit_status qemu_ios_jit_check(void) {
     return getenv("UI_TEST_JIT") ? QEMU_IOS_JIT_READY : QEMU_IOS_JIT_NOT_ENABLED;
 }
+
+bool qemu_ios_jit_claim(void) { return true; }
+
+bool engine_take_code_memory(void **executable, void **writable, char *error_message, size_t error_capacity) {
+    return engine_fail(error_message, error_capacity, "The simulator has no engine.");
+}
+
+void engine_return_code_memory(void) {}
 
 int qemu_ios_start(qemu_ios_paths paths, char *error_message, size_t error_capacity) {
     snprintf(error_message, error_capacity, "The simulator has no engine.");

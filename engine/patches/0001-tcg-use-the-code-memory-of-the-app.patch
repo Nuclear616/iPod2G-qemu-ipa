@@ -1,0 +1,42 @@
+diff --git a/tcg/region.c b/tcg/region.c
+index 8669245..26d8df1 100644
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -684,11 +684,37 @@ static int alloc_code_gen_buffer_splitwx(size_t size, Error **errp)
+     return -1;
+ }
+ 
++/*
++ * Memory from the app, which is mapped twice: once to be executed, and once to
++ * be written. See Sources/EngineLibrary.h of the app.
++ */
++static void *app_executable, *app_writable;
++static size_t app_size;
++
++void qemu_ios_use_code_memory(void *executable, void *writable, size_t size);
++void qemu_ios_use_code_memory(void *executable, void *writable, size_t size)
++{
++    app_executable = executable;
++    app_writable = writable;
++    app_size = size;
++}
++
+ static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)
+ {
+     ERRP_GUARD();
+     int prot, flags;
+ 
++    if (app_size) {
++        if (size > app_size) {
++            error_setg(errp, "the app has less memory for generated code");
++            return -1;
++        }
++        region.start_aligned = app_writable;
++        region.total_size = size;
++        tcg_splitwx_diff = (uintptr_t)app_executable - (uintptr_t)app_writable;
++        return PROT_READ | PROT_WRITE;
++    }
++
+     if (splitwx) {
+         prot = alloc_code_gen_buffer_splitwx(size, errp);
+         if (prot >= 0) {

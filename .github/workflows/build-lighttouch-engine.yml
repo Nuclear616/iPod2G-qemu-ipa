@@ -21,7 +21,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/lighttouch
-          key: lighttouch-engine-${{ hashFiles('engine/lighttouch/build.sh', 'engine/lighttouch/patches/**', '.github/scripts/build-ios-sysroot.sh', '.github/workflows/build-lighttouch-engine.yml') }}
+          key: lighttouch-engine-${{ hashFiles('engine/make-framework.sh', 'engine/lighttouch/build.sh', 'engine/lighttouch/patches/**', '.github/scripts/build-ios-sysroot.sh', '.github/workflows/build-lighttouch-engine.yml') }}
 
       - name: Checkout the engine of LightTouch
         if: steps.engine.outputs.cache-hit != 'true'

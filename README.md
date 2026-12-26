@@ -5,18 +5,18 @@ An iOS app that emulates the iPod touch 2G (N72AP) and other old iPhones, iPods 
 
 ## Current status
 
-The iOS workflow builds and links an ARM system QEMU runtime into an unsigned IPA. It downloads or imports the firmware files, and has a threaded QEMU start/stop bridge, and a 64 MiB TCG translation cache.
+The iOS workflow builds two ARM system emulators and puts them into an unsigned IPA. The app gets the firmware files, sets devices up, and starts and stops them.
 
-The app includes a StikJIT-compatible split-WX allocator path. On iOS 26 and later, QEMU prepares its executable translation region through StikJIT's universal breakpoint protocol. The app checks for SideStore's debugger attachment and a usable JIT mapping before it starts a device. The guest has been seen running to its home screen and into Safari on an iPhone; everything else has been tested with the headless Linux build.
+The app gets 128 MB of memory for the code that the emulators generate, and all of them use it, one after the other. On iOS 26 and later, the app prepares it through StikJIT's universal breakpoint protocol (`Sources/JIT.c`). The guest has been seen running to its home screen and into Safari on an iPhone; everything else has been tested with the headless Linux build.
 
 ## Using StikJIT
 
 1. Install the IPA in a way that preserves `get-task-allow`, for example with SideStore.
 2. Tap **Enable** on the Home page. This opens StikDebug, which has to be installed and set up, with the **universal** script. SideStore's own JIT option works too; select the universal script there on iOS 26+.
-3. Return to the app. The Home page should show JIT as ready.
+3. Return to the app right away. The Home page should show JIT as ready after a second or two.
 4. Tap **Start** next to one of your iOS versions. The **iOS Versions** page has all that you can get.
 
-The QEMU cache is prepared before the universal script detaches. If no debugger is attached or does not run the universal script, the app cannot safely execute translated code. The app does not contain StikDebug itself: a process stands still while a debugger attaches to it, so an app cannot do this for itself.
+The app gets the memory as soon as it sees the debugger, which does not stay for long. After that, JIT is on until the app gets closed, so it can set up and start as many devices as you like. If no debugger is attached or does not run the universal script, the app cannot safely execute translated code. The app does not contain StikDebug itself: a process stands still while a debugger attaches to it, so an app cannot do this for itself.
 
 ## Display and input
 
@@ -36,11 +36,15 @@ What the guest saves goes to `changes.bin` in the folder of the NAND image and i
 
 The app does not contain firmware. **Get** next to iPhone OS 2.1.1 gets its three images from the [release of the qemu-ios project](https://github.com/devos50/qemu-ios/releases/tag/n72ap_v1), checks their SHA-256 hashes, and unpacks the NAND image. That is a download of 260 MB, and 1.1 GB afterwards. Images that are already there are kept.
 
+## Starting another device
+
+QEMU cannot be initialized twice, as it never releases all that it has. So both emulators are frameworks, and the app loads another copy of one for every device that it starts after the first (`Sources/EngineLibrary.c`). A copy has variables of its own. A stopped device gives the memory of the guest back, but 30 to 60 MB stay in use until the app gets closed.
+
 ## Devices and versions
 
 The app has two emulators. The first runs only iPhone OS 2.1.1 for the iPod touch 2G, with Cydia, 8 GB and current certificates. Most of this file is about that one. The other is [the emulator](https://github.com/samhenrigold/qemu-ios) of [Light Touch](https://github.com/samhenrigold/LightTouchMac) by Sam Henri Gold. It runs everything else on the **iOS Versions** page: from the original iPhone and iPod touch with iPhone OS 1 to the iPhone 4, the iPod touch 4G and the iPad.
 
-**Get** downloads the firmware from Apple, checks it, and turns it into a device on the iPhone itself, with Light Touch's converter. Where Apple does not offer a version, **Open** takes the file from you. Versions from 4.0 start once during that, to create the keys for their data, so they need JIT then. An iPhone runs all devices but the iPad, which needs an iPad. iOS lets each emulator start only once until the app is reopened.
+**Get** downloads the firmware from Apple, checks it, and turns it into a device on the iPhone itself, with Light Touch's converter. Where Apple does not offer a version, **Open** takes the file from you. Versions from 4.0 start once during that, to create the keys for their data, so they need JIT then. An iPhone runs all devices but the iPad, which needs an iPad.
 
 | Where | What |
 | --- | --- |
@@ -70,7 +74,7 @@ Common firmware images have the DNS service turned off, so the app turns it back
 
 ## Build workflow
 
-The **Build IPA with iOS QEMU Runtime** workflow compiles the QEMU ARM runtime and its iOS dependencies, links them into the app, packages an unsigned IPA, and uploads the runtime archive as a build artifact. **Take pictures of the app** builds the same pages for the simulator, with `test/ui` in place of the emulators, and takes pictures of them.
+The **Build IPA with iOS QEMU Runtime** workflow compiles the two emulators and their iOS dependencies, puts them into the app as frameworks, and packages an unsigned IPA. **Take pictures of the app** builds the same pages for the simulator, with `test/ui` in place of the emulators, and takes pictures of them.
 
 ## Current limitations
 

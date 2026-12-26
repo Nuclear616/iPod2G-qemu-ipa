@@ -1,6 +1,5 @@
 /*
- * Light Touch's emulator, which is a framework of its own in this app. It is loaded only when a device needs
- * it, because both it and the engine that is linked into the app contain QEMU.
+ * Light Touch's emulator, which is a framework in this app. See EngineLibrary.h.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -48,8 +47,8 @@ bool lighttouch_load(char *error_message, size_t error_capacity);
 const lighttouch_machine *lighttouch_machine_at(int index);
 
 /*
- * Starts it with these arguments on a thread of its own. It works only once per process, see
- * qemu_ios_engine_state in QEMURuntime.h. What the engine prints goes to the file at log.
+ * Starts it with these arguments on a thread of its own, unless a device runs. What the engine prints goes to the
+ * file at log.
  */
 int lighttouch_start(int argc, const char *const *argv, const char *log,
                      char *error_message, size_t error_capacity);

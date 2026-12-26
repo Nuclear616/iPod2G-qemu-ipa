@@ -1,23 +1,56 @@
+/*
+ * The engine for iPhone OS 2.1.1 on the iPod touch 2G, see engine/ios-bridge.c. It is a framework in this app,
+ * see EngineLibrary.h.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ */
 #include "QEMURuntime.h"
 
-#include <dlfcn.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/sysctl.h>
-#include <sys/types.h>
-#include <unistd.h>
 
-/* QEMU's own entry points, linked in from build/qemu-runtime. */
-extern void qemu_init(int argc, char **argv);
-extern int qemu_main_loop(void);
-extern void qemu_cleanup(int status);
-extern void qemu_system_shutdown_request(int reason);
+#include "EngineLibrary.h"
+
+/* What the framework exports. */
+static struct {
+    void (*init)(int argc, char **argv);
+    int (*main_loop)(void);
+    void (*cleanup)(int status);
+    void (*shutdown)(int reason);
+    void (*use_code_memory)(void *executable, void *writable, size_t size);
+    void (*free_memory)(void);
+    bool (*attach)(void);
+    void (*detach)(void);
+    uint64_t (*display_sequence)(void);
+    bool (*display_copy)(void *destination, size_t capacity, qemu_ios_frame_info *info);
+    void (*send_touch)(float x, float y, bool down);
+    void (*send_button)(qemu_ios_button button, bool down);
+    void (*set_paused)(bool paused);
+} engine;
+
+static const engine_symbol symbols[] = {
+    {"qemu_init", (void **)&engine.init},
+    {"qemu_main_loop", (void **)&engine.main_loop},
+    {"qemu_cleanup", (void **)&engine.cleanup},
+    {"qemu_system_shutdown_request", (void **)&engine.shutdown},
+    {"qemu_ios_use_code_memory", (void **)&engine.use_code_memory},
+    {"qemu_ios_free_memory", (void **)&engine.free_memory},
+    {"qemu_ios_bridge_attach", (void **)&engine.attach},
+    {"qemu_ios_bridge_detach", (void **)&engine.detach},
+    {"qemu_ios_display_sequence", (void **)&engine.display_sequence},
+    {"qemu_ios_display_copy", (void **)&engine.display_copy},
+    {"qemu_ios_send_touch", (void **)&engine.send_touch},
+    {"qemu_ios_send_button", (void **)&engine.send_button},
+    {"qemu_ios_set_paused", (void **)&engine.set_paused},
+};
+static engine_library library = {
+    .name = "IPodEngine", .symbols = symbols, .symbol_count = sizeof(symbols) / sizeof(symbols[0]),
+};
 
 enum { QEMU_SHUTDOWN_CAUSE_HOST_QMP_QUIT = 2 };
 /* Secondary threads get 512 KiB on iOS, but this one is QEMU's main thread. */
@@ -26,81 +59,6 @@ enum { ENGINE_STACK_SIZE = 8 * 1024 * 1024 };
 static atomic_int engine_state = QEMU_IOS_STATE_IDLE;
 static char machine_argument[8 * 1024];
 static char log_argument[1024];
-
-/* ---- JIT ---- */
-
-static bool jit_enabled(void) {
-    enum { OPERATION_STATUS = 0, FLAG_DEBUGGED = 0x10000000 };
-    typedef int (*csops_fn)(pid_t, unsigned int, void *, size_t);
-    csops_fn csops = (csops_fn)dlsym(RTLD_DEFAULT, "csops");
-    uint32_t flags = 0;
-    return csops && csops(getpid(), OPERATION_STATUS, &flags, sizeof(flags)) == 0 &&
-           (flags & FLAG_DEBUGGED) != 0;
-}
-
-static bool debugger_attached(void) {
-    int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
-    struct kinfo_proc info = {0};
-    size_t size = sizeof(info);
-    return sysctl(name, 4, &info, &size, NULL, 0) == 0 && size > 0 &&
-           (info.kp_proc.p_flag & P_TRACED) != 0;
-}
-
-/* Called by the engine as well, see 0001-tcg-prepare-jit-buffer-on-ios-26.patch. */
-bool qemu_ios_jit_needs_prepare(void) {
-    char version[64] = {0};
-    size_t length = sizeof(version) - 1;
-    if (sysctlbyname("kern.osproductversion", version, &length, NULL, 0) != 0) {
-        return true;
-    }
-    return strtol(version, NULL, 10) >= 26;
-}
-
-qemu_ios_jit_status qemu_ios_jit_check(void) {
-    if (!jit_enabled()) {
-        return QEMU_IOS_JIT_NOT_ENABLED;
-    }
-    if (qemu_ios_jit_needs_prepare()) {
-        return debugger_attached() ? QEMU_IOS_JIT_READY : QEMU_IOS_JIT_HELPER_DETACHED;
-    }
-    size_t size = (size_t)getpagesize();
-    void *page = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (page == MAP_FAILED) {
-        return QEMU_IOS_JIT_REFUSED;
-    }
-    bool executable = mprotect(page, size, PROT_READ | PROT_EXEC) == 0;
-    munmap(page, size);
-    return executable ? QEMU_IOS_JIT_READY : QEMU_IOS_JIT_REFUSED;
-}
-
-/*
- * StikJIT's "universal" script handles these breakpoints. It prepares the given
- * region for execution and returns its address, or detaches from the app.
- */
-__attribute__((naked, noinline, optnone))
-static void *jit26_prepare_region(void *address, size_t length) {
-    __asm__ volatile("mov x16, #1\n"
-                     "brk #0xf00d\n"
-                     "ret\n");
-}
-
-__attribute__((naked, noinline, optnone))
-static void jit26_detach(void) {
-    __asm__ volatile("mov x16, #0\n"
-                     "brk #0xf00d\n"
-                     "ret\n");
-}
-
-void *qemu_ios_jit_prepare(void *address, size_t size) {
-    if (!debugger_attached()) {
-        return NULL; /* An unhandled breakpoint would kill the app. */
-    }
-    void *prepared = jit26_prepare_region(address, size);
-    jit26_detach();
-    return prepared;
-}
-
-/* ---- lifecycle ---- */
 
 qemu_ios_engine_state qemu_ios_state(void) {
     return (qemu_ios_engine_state)atomic_load(&engine_state);
@@ -125,22 +83,22 @@ static void *engine_thread(void *unused) {
         "-D", log_argument,
         NULL
     };
-    qemu_init((int)(sizeof(arguments) / sizeof(arguments[0])) - 1, arguments);
+    engine.init((int)(sizeof(arguments) / sizeof(arguments[0])) - 1, arguments);
     int status = 1;
-    if (qemu_ios_bridge_attach()) {
+    if (engine.attach()) {
         atomic_store(&engine_state, QEMU_IOS_STATE_RUNNING);
-        status = qemu_main_loop();
-        qemu_ios_bridge_detach();
+        status = engine.main_loop();
+        engine.detach();
     }
-    qemu_cleanup(status);
+    engine.cleanup(status);
+    engine.free_memory();
+    engine_return_code_memory();
     atomic_store(&engine_state, QEMU_IOS_STATE_FINISHED);
     return NULL;
 }
 
 static int fail(char *buffer, size_t capacity, const char *message) {
-    if (buffer && capacity) {
-        snprintf(buffer, capacity, "%s", message);
-    }
+    engine_fail(buffer, capacity, "%s", message);
     return -1;
 }
 
@@ -184,13 +142,19 @@ int qemu_ios_start(qemu_ios_paths paths, char *error_message, size_t error_capac
         return fail(error_message, error_capacity, "Enable JIT for this app, then return here.");
     }
 
-    int expected = QEMU_IOS_STATE_IDLE;
-    if (!atomic_compare_exchange_strong(&engine_state, &expected, QEMU_IOS_STATE_STARTING)) {
-        return fail(error_message, error_capacity,
-                    expected == QEMU_IOS_STATE_FINISHED
-                        ? "Close and reopen the app first, and enable JIT again."
-                        : "A device is already running.");
+    /* That also makes sure that no other engine runs. */
+    void *executable, *writable;
+    if (!engine_take_code_memory(&executable, &writable, error_message, error_capacity)) {
+        return -1;
     }
+    int state = atomic_exchange(&engine_state, QEMU_IOS_STATE_STARTING);
+    if (!engine_library_load(&library, error_message, error_capacity)) {
+        atomic_store(&engine_state, state);
+        engine_return_code_memory();
+        return -1;
+    }
+    library.is_used = true;
+    engine.use_code_memory(executable, writable, ENGINE_CODE_SIZE);
 
     pthread_t thread;
     pthread_attr_t attributes;
@@ -201,14 +165,47 @@ int qemu_ios_start(qemu_ios_paths paths, char *error_message, size_t error_capac
     int result = pthread_create(&thread, &attributes, engine_thread, NULL);
     pthread_attr_destroy(&attributes);
     if (result != 0) {
-        atomic_store(&engine_state, QEMU_IOS_STATE_IDLE);
+        atomic_store(&engine_state, state);
+        engine_return_code_memory();
         return fail(error_message, error_capacity, "Could not create the QEMU thread.");
     }
     return 0;
 }
 
+static bool is_running(void) {
+    return atomic_load(&engine_state) == QEMU_IOS_STATE_RUNNING;
+}
+
 void qemu_ios_request_stop(void) {
-    if (atomic_load(&engine_state) == QEMU_IOS_STATE_RUNNING) {
-        qemu_system_shutdown_request(QEMU_SHUTDOWN_CAUSE_HOST_QMP_QUIT);
+    if (is_running()) {
+        engine.shutdown(QEMU_SHUTDOWN_CAUSE_HOST_QMP_QUIT);
+    }
+}
+
+/* ---- what the app calls while it runs ---- */
+
+uint64_t qemu_ios_display_sequence(void) {
+    return is_running() ? engine.display_sequence() : 0;
+}
+
+bool qemu_ios_display_copy(void *destination, size_t capacity, qemu_ios_frame_info *info) {
+    return is_running() && engine.display_copy(destination, capacity, info);
+}
+
+void qemu_ios_send_touch(float x, float y, bool down) {
+    if (is_running()) {
+        engine.send_touch(x, y, down);
+    }
+}
+
+void qemu_ios_send_button(qemu_ios_button button, bool down) {
+    if (is_running()) {
+        engine.send_button(button, down);
+    }
+}
+
+void qemu_ios_set_paused(bool paused) {
+    if (is_running()) {
+        engine.set_paused(paused);
     }
 }

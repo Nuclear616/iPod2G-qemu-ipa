@@ -74,6 +74,13 @@ final class DeviceLibrary: ObservableObject {
     /// Hidden, and on the same volume as the devices. What is in there is worthless once nothing uses it.
     nonisolated private static var workFolder: URL { folder.appendingPathComponent(".work", isDirectory: true) }
 
+    /// Hidden as well. Keeps firmware from its download until the device is ready, in case that something goes wrong.
+    nonisolated private static var downloadFolder: URL { folder.appendingPathComponent(".downloads", isDirectory: true) }
+
+    nonisolated private static func download(of id: String) -> URL {
+        downloadFolder.appendingPathComponent("\(id).ipsw")
+    }
+
     nonisolated private static var bootROMFolder: URL { folder.appendingPathComponent("BootROMs", isDirectory: true) }
 
     nonisolated private static func hasDevice(_ id: String) -> Bool {
@@ -99,13 +106,8 @@ final class DeviceLibrary: ObservableObject {
             let entry = try LightTouchDevices.entry(id, in: catalog)
             try Self.check(board: entry.board)
             // Say so before a download of several hundred megabytes, not after it.
-            if LightTouchDevices.startsDuringSetup(entry) {
-                guard !store.needsRelaunch else {
-                    throw LightTouchDevices.Failure("Close and reopen the app first. It has already run a device.")
-                }
-                guard store.jitAvailable else {
-                    throw LightTouchDevices.Failure("\(version.name) starts once while it is set up, so enable JIT first.")
-                }
+            if LightTouchDevices.startsDuringSetup(entry), !store.jitAvailable {
+                throw LightTouchDevices.Failure("\(version.name) starts once while it is set up, so enable JIT first.")
             }
             try Self.useMachines()
             message = nil
@@ -117,7 +119,7 @@ final class DeviceLibrary: ObservableObject {
                 } report: { step, fraction in
                     Task { @MainActor in self?.report(id, step, fraction) }
                 }
-                self?.finished(id, result, entry: entry, store: store)
+                self?.finished(id, result)
             }
         } catch {
             message = (id, error.localizedDescription)
@@ -136,22 +138,22 @@ final class DeviceLibrary: ObservableObject {
         noteJob(new)
     }
 
-    private func finished(_ id: String, _ result: Result<Void, Error>, entry: FirmwareEntry, store: QEMUFileStore) {
+    private func finished(_ id: String, _ result: Result<Void, Error>) {
         task = nil
         job = nil
         UserDefaults.standard.removeObject(forKey: Self.unfinishedKey)
         UIApplication.shared.isIdleTimerDisabled = false
-        let hasRun = lighttouch_state() != Int32(QEMU_IOS_STATE_IDLE.rawValue)
-        if hasRun { store.needsRelaunch = true }
         reload()
         switch result {
         case .success:
-            message = (id, hasRun ? "Ready. Close and reopen the app, enable JIT again, then start it." : "Ready to start.")
+            message = (id, "Ready to start.")
         case let .failure(error):
             if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                try? LightTouchDevices.remove(Self.downloadFolder)
                 message = nil
             } else {
-                message = (id, Self.describe(error))
+                let keepsDownload = FileManager.default.fileExists(atPath: Self.download(of: id).path)
+                message = (id, Self.describe(error) + (keepsDownload ? " The next try does not need to download it again." : ""))
             }
         }
     }
@@ -182,13 +184,15 @@ final class DeviceLibrary: ObservableObject {
         try manager.createDirectory(at: workFolder, withIntermediateDirectories: true)
         defer { try? LightTouchDevices.remove(workFolder) }
         try excludeFromBackup(folder)
-        try checkFreeSpace(for: entry, downloads: file == nil)
+        let siblingID = LightTouchDevices.siblingID(of: entry)
+        try keepDownloads(of: [file == nil ? entry.id : nil, siblingID].compactMap { $0 })
+        try checkFreeSpace(for: entry, downloads: file == nil && !manager.fileExists(atPath: download(of: entry.id).path))
 
         // The download takes about as long as the rest.
         let share = 0.5
         let firmware = try await firmware(entry, from: file) { report($0, $1 * share) }
         var sibling: URL?
-        if let id = LightTouchDevices.siblingID(of: entry) {
+        if let id = siblingID {
             sibling = try await Self.firmware(LightTouchDevices.entry(id, in: catalog), from: nil) { step, _ in
                 report("\(step) (second file)", share)
             }
@@ -211,6 +215,17 @@ final class DeviceLibrary: ObservableObject {
             try? LightTouchDevices.remove(destination)
             throw error
         }
+        try? LightTouchDevices.remove(downloadFolder)
+    }
+
+    /// Deletes what was downloaded for anything else.
+    nonisolated private static func keepDownloads(of ids: [String]) throws {
+        let manager = FileManager.default
+        try manager.createDirectory(at: downloadFolder, withIntermediateDirectories: true)
+        let wanted = Set(ids.map { download(of: $0).lastPathComponent })
+        for name in try manager.contentsOfDirectory(atPath: downloadFolder.path) where !wanted.contains(name) {
+            try manager.removeItem(at: downloadFolder.appendingPathComponent(name))
+        }
     }
 
     nonisolated private static func excludeFromBackup(_ folder: URL) throws {
@@ -230,11 +245,16 @@ final class DeviceLibrary: ObservableObject {
         }
     }
 
-    /// Returns the checked firmware file, which is in the work folder.
+    /// Returns the checked firmware file.
     nonisolated private static func firmware(
         _ entry: FirmwareEntry, from file: URL?, progress: @escaping @Sendable (String, Double) -> Void
     ) async throws -> URL {
-        let copy = workFolder.appendingPathComponent("\(entry.id).ipsw")
+        let copy = file == nil ? download(of: entry.id) : workFolder.appendingPathComponent("\(entry.id).ipsw")
+        if FileManager.default.fileExists(atPath: copy.path) {
+            progress("Checking the firmware", 0)
+            if let expected = entry.source.sha1, try sha1(of: copy) == expected.lowercased() { return copy }
+            try FileManager.default.removeItem(at: copy)
+        }
         if let file {
             progress("Copying the firmware", 0)
             let hasAccess = file.startAccessingSecurityScopedResource()
@@ -249,6 +269,7 @@ final class DeviceLibrary: ObservableObject {
         }
         progress("Checking the firmware", 0.95)
         guard let expected = entry.source.sha1, try sha1(of: copy) == expected.lowercased() else {
+            try? FileManager.default.removeItem(at: copy)
             throw LightTouchDevices.Failure(
                 file == nil ? "The firmware did not arrive intact. Try again."
                     : "This is not the firmware file of version \(entry.version) (\(entry.build)) for this device.")
@@ -354,9 +375,6 @@ final class DeviceLibrary: ObservableObject {
         store.refreshJITStatus()
         do {
             try Self.check(board: board)
-            guard !store.needsRelaunch else {
-                throw LightTouchDevices.Failure("Close and reopen the app first, and enable JIT again.")
-            }
             guard store.jitAvailable else { throw LightTouchDevices.Failure(store.jitDescription) }
             let machines = try Self.machines()
             LightTouchDevices.use(machines)
@@ -387,6 +405,7 @@ final class DeviceLibrary: ObservableObject {
 
     func delete(_ id: String) {
         remove(Self.folder(of: id), of: id, done: "Deleted.")
+        if task == nil { try? LightTouchDevices.remove(Self.downloadFolder) }
         reload()
     }
 

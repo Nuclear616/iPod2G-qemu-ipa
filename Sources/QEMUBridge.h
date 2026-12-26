@@ -42,6 +42,10 @@ typedef struct {
  */
 bool qemu_ios_bridge_attach(void);
 void qemu_ios_bridge_detach(void);
+/* After qemu_cleanup(): gives the memory of the guest back. */
+void qemu_ios_free_memory(void);
+/* Before qemu_init(): the memory for generated code, see EngineLibrary.h. */
+void qemu_ios_use_code_memory(void *executable, void *writable, size_t size);
 
 /*
  * Display. Safe to call from any thread at any time.

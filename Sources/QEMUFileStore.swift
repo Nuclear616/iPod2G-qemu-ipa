@@ -13,9 +13,13 @@ final class QEMUFileStore: ObservableObject {
     @Published private(set) var engine: GuestEngine?
     var isRunning: Bool { engine != nil }
     @Published private(set) var isPaused = false
-    /// QEMU can only be initialized once per process.
-    @Published var needsRelaunch = false
     @Published private(set) var jitStatus = QEMU_IOS_JIT_NOT_ENABLED
+    /// Counts how often a debugger was there in a row.
+    private var debuggerSightings = 0
+    private var jitTimer: Timer?
+    /// Whether the app ended when it asked the debugger for memory the last time
+    private var jitEndedTheApp = UserDefaults.standard.bool(forKey: QEMUFileStore.claimKey)
+    private static let claimKey = "isClaimingJIT"
     @Published private(set) var isDownloading = false
     @Published private var isMissingStikDebug = false
     /// Whether to put Cydia on the device the next time that it starts.
@@ -66,8 +70,11 @@ final class QEMUFileStore: ObservableObject {
 
     var jitDescription: String {
         switch jitStatus {
-        case QEMU_IOS_JIT_READY: return "JIT is enabled for this app"
-        case QEMU_IOS_JIT_HELPER_DETACHED: return "The debugger has detached; enable JIT again"
+        case QEMU_IOS_JIT_READY: return "JIT is on until you close the app"
+        case QEMU_IOS_JIT_HELPER_ATTACHED: return "StikDebug is there. Getting JIT ready…"
+        case QEMU_IOS_JIT_HELPER_DETACHED: return "StikDebug left before JIT was ready. Tap Enable, then come straight back here."
+        case _ where jitEndedTheApp:
+            return "Getting JIT ready closed the app the last time. Use the button here, so that StikDebug runs its script “universal”."
         case QEMU_IOS_JIT_REFUSED: return "iOS refused executable memory; enable JIT again"
         default:
             return isMissingStikDebug ? "StikDebug is not installed. Install it, or enable JIT in SideStore."
@@ -75,10 +82,48 @@ final class QEMUFileStore: ObservableObject {
         }
     }
 
+    /// Looks for JIT, and keeps it: since iOS 26, it goes away with the debugger, which does not stay for as long as
+    /// a download takes. So this gets the memory for the emulators right away.
     func refreshJITStatus() {
-        // Once the engine has its memory, the helper detaches; that is fine.
-        guard !isRunning, !needsRelaunch else { return }
+        guard !isRunning, jitStatus != QEMU_IOS_JIT_READY else { return }
         jitStatus = qemu_ios_jit_check()
+        switch jitStatus {
+        case QEMU_IOS_JIT_READY:
+            // Before iOS 26, it needs no debugger.
+            if !qemu_ios_jit_claim() { jitStatus = QEMU_IOS_JIT_REFUSED }
+        case QEMU_IOS_JIT_HELPER_ATTACHED:
+            debuggerSightings += 1
+            // Some only come to enable JIT and leave at once. Asking one of those would end the app.
+            if debuggerSightings > 4 { claimJIT() }
+        default:
+            debuggerSightings = 0
+        }
+        if jitStatus == QEMU_IOS_JIT_READY { stopWaitingForJIT() }
+    }
+
+    private func claimJIT() {
+        UserDefaults.standard.set(true, forKey: Self.claimKey)
+        let isReady = qemu_ios_jit_claim()
+        UserDefaults.standard.removeObject(forKey: Self.claimKey)
+        jitEndedTheApp = false
+        debuggerSightings = 0
+        jitStatus = isReady ? QEMU_IOS_JIT_READY : qemu_ios_jit_check()
+    }
+
+    /// While the app is in front
+    func waitForJIT() {
+        stopWaitingForJIT()
+        refreshJITStatus()
+        guard jitStatus != QEMU_IOS_JIT_READY else { return }
+        jitTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.refreshJITStatus()
+        }
+    }
+
+    func stopWaitingForJIT() {
+        jitTimer?.invalidate()
+        jitTimer = nil
+        debuggerSightings = 0
     }
 
     /// Asks StikDebug to attach to this running app. An app cannot do that to
@@ -117,10 +162,7 @@ final class QEMUFileStore: ObservableObject {
 
     func startBoot() {
         refreshJITStatus()
-        guard !needsRelaunch else {
-            status = "Close and reopen the app first, and enable JIT again."
-            return
-        }
+        guard !isRunning else { return }
         guard jitAvailable else {
             status = "Enable JIT first."
             return
@@ -184,7 +226,6 @@ final class QEMUFileStore: ObservableObject {
         stateTimer = nil
         UIApplication.shared.isIdleTimerDisabled = false
         self.engine = nil
-        needsRelaunch = true
     }
 
     /// Forgets everything that the guest has saved since its NAND was imported.

@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "LightTouchEngine.h"
 
-#include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -10,6 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "EngineLibrary.h"
 #include "QEMURuntime.h"
 
 enum { ENGINE_STACK_SIZE = 8 * 1024 * 1024 };
@@ -29,7 +29,28 @@ static struct {
     void (*quit)(void);
     uint64_t (*audio_start)(void);
     int (*audio_read)(uint64_t generation, void *buffer, int capacity, double *seconds);
+    void (*use_code_memory)(void *executable, void *writable, size_t size);
 } engine;
+
+static const engine_symbol symbols[] = {
+    {"qemu_ios_main", (void **)&engine.main},
+    {"qemu_ios_device_info_at", (void **)&engine.device_info_at},
+    {"qemu_ios_ui_attach", (void **)&engine.attach},
+    {"qemu_ios_ui_ready", (void **)&engine.ready},
+    {"qemu_ios_ui_frame", (void **)&engine.frame},
+    {"qemu_ios_ui_touch", (void **)&engine.touch},
+    {"qemu_ios_ui_touch2", (void **)&engine.touch2},
+    {"qemu_ios_ui_button", (void **)&engine.button},
+    {"qemu_ios_ui_pause", (void **)&engine.pause},
+    {"qemu_ios_ui_resume", (void **)&engine.resume},
+    {"qemu_ios_ui_quit", (void **)&engine.quit},
+    {"qemu_ios_audio_capture_start", (void **)&engine.audio_start},
+    {"qemu_ios_audio_capture_read", (void **)&engine.audio_read},
+    {"qemu_ios_use_code_memory", (void **)&engine.use_code_memory},
+};
+static engine_library library = {
+    .name = "LightTouchEngine", .symbols = symbols, .symbol_count = sizeof(symbols) / sizeof(symbols[0]),
+};
 
 static atomic_int engine_state = QEMU_IOS_STATE_IDLE;
 static int engine_argc;
@@ -37,50 +58,22 @@ static char **engine_argv;
 /* Only the thread that reads the sound uses it. */
 static uint64_t audio_generation;
 
-static int fail(char *buffer, size_t capacity, const char *message) {
-    if (buffer && capacity) {
-        snprintf(buffer, capacity, "%s", message);
-    }
-    return -1;
-}
+static pthread_mutex_t library_lock = PTHREAD_MUTEX_INITIALIZER;
 
 bool lighttouch_load(char *error_message, size_t error_capacity) {
-    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    static bool loaded;
-    const struct { const char *name; void **function; } symbols[] = {
-        {"qemu_ios_main", (void **)&engine.main},
-        {"qemu_ios_device_info_at", (void **)&engine.device_info_at},
-        {"qemu_ios_ui_attach", (void **)&engine.attach},
-        {"qemu_ios_ui_ready", (void **)&engine.ready},
-        {"qemu_ios_ui_frame", (void **)&engine.frame},
-        {"qemu_ios_ui_touch", (void **)&engine.touch},
-        {"qemu_ios_ui_touch2", (void **)&engine.touch2},
-        {"qemu_ios_ui_button", (void **)&engine.button},
-        {"qemu_ios_ui_pause", (void **)&engine.pause},
-        {"qemu_ios_ui_resume", (void **)&engine.resume},
-        {"qemu_ios_ui_quit", (void **)&engine.quit},
-        {"qemu_ios_audio_capture_start", (void **)&engine.audio_start},
-        {"qemu_ios_audio_capture_read", (void **)&engine.audio_read},
-    };
-    pthread_mutex_lock(&lock);
-    if (!loaded) {
-        void *library = dlopen("@executable_path/Frameworks/LightTouchEngine.framework/LightTouchEngine",
-                               RTLD_NOW | RTLD_LOCAL);
-        const char *problem = library ? NULL : dlerror();
-        for (size_t i = 0; library && !problem && i < sizeof(symbols) / sizeof(symbols[0]); i++) {
-            *symbols[i].function = dlsym(library, symbols[i].name);
-            if (!*symbols[i].function) {
-                problem = symbols[i].name;
-            }
-        }
-        loaded = library && !problem;
-        if (!loaded && error_message && error_capacity) {
-            snprintf(error_message, error_capacity, "The emulator could not be loaded: %s",
-                     problem ? problem : "unknown error");
-        }
-    }
-    bool result = loaded;
-    pthread_mutex_unlock(&lock);
+    pthread_mutex_lock(&library_lock);
+    /* What has run still knows its machines. */
+    bool result = library.is_loaded || engine_library_load(&library, error_message, error_capacity);
+    pthread_mutex_unlock(&library_lock);
+    return result;
+}
+
+/* As lighttouch_load(), but for a start. */
+static bool load_unused(char *error_message, size_t error_capacity) {
+    pthread_mutex_lock(&library_lock);
+    bool result = engine_library_load(&library, error_message, error_capacity);
+    library.is_used = result || library.is_used;
+    pthread_mutex_unlock(&library_lock);
     return result;
 }
 
@@ -107,23 +100,32 @@ static void *engine_thread(void *unused) {
     engine.attach(frame_is_ready, NULL);
     atomic_store(&engine_state, QEMU_IOS_STATE_RUNNING);
     engine.main(engine_argc, engine_argv);
+    engine_return_code_memory();
     atomic_store(&engine_state, QEMU_IOS_STATE_FINISHED);
     return NULL;
 }
 
 int lighttouch_start(int argc, const char *const *argv, const char *log,
                      char *error_message, size_t error_capacity) {
-    if (!lighttouch_load(error_message, error_capacity)) {
+    if (qemu_ios_jit_check() != QEMU_IOS_JIT_READY) {
+        engine_fail(error_message, error_capacity, "Enable JIT for this app, then return here.");
         return -1;
     }
-    if (qemu_ios_jit_check() != QEMU_IOS_JIT_READY) {
-        return fail(error_message, error_capacity, "Enable JIT for this app, then return here.");
+    /* That also makes sure that no other engine runs. */
+    void *executable, *writable;
+    if (!engine_take_code_memory(&executable, &writable, error_message, error_capacity)) {
+        return -1;
     }
-    int expected = QEMU_IOS_STATE_IDLE;
-    if (!atomic_compare_exchange_strong(&engine_state, &expected, QEMU_IOS_STATE_STARTING)) {
-        return fail(error_message, error_capacity, "Close and reopen the app to start a device again.");
+    int state = atomic_exchange(&engine_state, QEMU_IOS_STATE_STARTING);
+    if (!load_unused(error_message, error_capacity)) {
+        atomic_store(&engine_state, state);
+        engine_return_code_memory();
+        return -1;
     }
+    engine.use_code_memory(executable, writable, ENGINE_CODE_SIZE);
+    audio_generation = 0;
 
+    /* What the last engine got stays, since it may still look at it. */
     engine_argc = argc;
     engine_argv = calloc((size_t)argc + 1, sizeof(*engine_argv));
     for (int i = 0; engine_argv && i < argc; i++) {
@@ -149,8 +151,10 @@ int lighttouch_start(int argc, const char *const *argv, const char *log,
     int result = engine_argv ? pthread_create(&thread, &attributes, engine_thread, NULL) : -1;
     pthread_attr_destroy(&attributes);
     if (result != 0) {
-        atomic_store(&engine_state, QEMU_IOS_STATE_IDLE);
-        return fail(error_message, error_capacity, "Could not create the thread of the emulator.");
+        atomic_store(&engine_state, state);
+        engine_return_code_memory();
+        engine_fail(error_message, error_capacity, "Could not create the thread of the emulator.");
+        return -1;
     }
     return 0;
 }

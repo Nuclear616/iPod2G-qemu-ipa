@@ -14,7 +14,7 @@ targets:
     platform: iOS
     sources:
       - path: ../../Sources
-        excludes: [QEMURuntime.c]
+        excludes: [QEMURuntime.c, JIT.c]
       - path: stubs.c
       - path: Setup.swift
       - path: machines.json
@@ -25,7 +25,7 @@ targets:
     info:
       path: ../../build/ui/Info.plist
       properties:
-        CFBundleShortVersionString: "0.6.2"
+        CFBundleShortVersionString: "0.6.3"
         UILaunchScreen: {}
         UIDesignRequiresCompatibility: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]

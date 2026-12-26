@@ -251,7 +251,7 @@ struct EmulatorScreen: View {
         .confirmationDialog("Stop the device?", isPresented: $confirmingStop, titleVisibility: .visible) {
             Button("Stop", role: .destructive) { fileStore.stopBoot() }
         } message: {
-            Text("Changes from the last half minute may be lost. You will need to reopen this app to boot again.")
+            Text("Changes from the last half minute may be lost.")
         }
     }
 

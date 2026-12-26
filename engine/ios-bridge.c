@@ -16,6 +16,7 @@
 #include "qemu/osdep.h"
 #include "qemu/main-loop.h"
 #include "qemu/timer.h"
+#include "exec/cpu-common.h"
 #include "sysemu/runstate.h"
 #include "ui/console.h"
 #include "ui/input.h"
@@ -396,4 +397,25 @@ void qemu_ios_bridge_detach(void)
         timer_free(input_timer);
         input_timer = NULL;
     }
+}
+
+/* ---- memory ---- */
+
+/* The addresses stay valid, as some threads never end. */
+static int ios_free_block(RAMBlock *block, void *opaque)
+{
+    void *host = qemu_ram_get_host_addr(block);
+    size_t size = QEMU_ALIGN_DOWN(qemu_ram_get_used_length(block),
+                                  qemu_real_host_page_size());
+
+    if (host && size) {
+        mmap(host, size, PROT_READ | PROT_WRITE,
+             MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    }
+    return 0;
+}
+
+void qemu_ios_free_memory(void)
+{
+    qemu_ram_foreach_block(ios_free_block, NULL);
 }

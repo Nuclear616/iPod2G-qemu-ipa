@@ -2,8 +2,8 @@
 # Build the engine of LightTouch (samhenrigold/qemu-ios, GPL-2.0-or-later) as a framework for the app.
 # Usage: engine/lighttouch/build.sh <qemu-source-directory> <utm-source-directory> <output-directory>
 #
-# It is a library of its own, because it and the app's first engine are both
-# QEMU and cannot be linked into one program.
+# It is a library of its own, because it and the app's first engine are both QEMU and cannot be linked into one
+# program, and because the app loads another copy of it for each device that it starts.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -107,33 +107,5 @@ pathlib.Path(target).write_text(text)
 PY
 bash "$RELINK" "$BUILD"
 
-FRAMEWORK="$OUTPUT/$NAME.framework"
-rm -rf "$FRAMEWORK"
-mkdir -p "$FRAMEWORK"
-cp "$BUILD/$NAME" "$FRAMEWORK/$NAME"
-xcrun strip -x "$FRAMEWORK/$NAME" 2> /dev/null
-codesign -f -s - "$FRAMEWORK/$NAME"  # Whoever installs the app signs it again.
-cat > "$FRAMEWORK/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>CFBundleDevelopmentRegion</key><string>en</string>
-	<key>CFBundleExecutable</key><string>$NAME</string>
-	<key>CFBundleIdentifier</key><string>com.nuclear616.ipod2gqemu.$NAME</string>
-	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-	<key>CFBundleName</key><string>$NAME</string>
-	<key>CFBundlePackageType</key><string>FMWK</string>
-	<key>CFBundleShortVersionString</key><string>1.0</string>
-	<key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
-	<key>CFBundleVersion</key><string>1</string>
-	<key>MinimumOSVersion</key><string>$MINIMUM</string>
-</dict>
-</plist>
-PLIST
-plutil -lint "$FRAMEWORK/Info.plist"
+bash "$HERE/../make-framework.sh" "$BUILD/$NAME" "$MINIMUM" "$OUTPUT"
 cp "$QEMU_SOURCE/COPYING" "$OUTPUT/COPYING.LightTouchEngine"
-xcrun lipo "$FRAMEWORK/$NAME" -verify_arch arm64
-xcrun otool -L "$FRAMEWORK/$NAME"
-xcrun otool -l "$FRAMEWORK/$NAME" | grep -A4 LC_BUILD_VERSION
-ls -l "$FRAMEWORK"

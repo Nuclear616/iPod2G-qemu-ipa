@@ -1,0 +1,106 @@
+diff --git a/contrib/ios-app/qemu-ios-entry.c b/contrib/ios-app/qemu-ios-entry.c
+index 9296e3a..ba0abe4 100644
+--- a/contrib/ios-app/qemu-ios-entry.c
++++ b/contrib/ios-app/qemu-ios-entry.c
+@@ -8,11 +8,14 @@
+  * whole emulator -- init, main loop, cleanup -- lives there.
+  *
+  * QEMU is not designed to be started twice in one process: it never fully
+- * releases what it allocates. One VM per app launch, as in UTM.
++ * releases what it allocates. For another VM, the app loads another copy of
++ * the library.
+  */
+ 
+ #include "qemu/osdep.h"
+ #include "qemu/main-loop.h"
++#include "system/ramblock.h"
++#include "system/ramlist.h"
+ #include "system/replay.h"
+ #include "system/system.h"
+ 
+@@ -20,6 +23,23 @@
+ 
+ int qemu_ios_main(int argc, char **argv);
+ 
++/*
++ * Nothing needs the memory of the guest anymore. Its addresses stay valid, as
++ * some threads never end.
++ */
++static int free_block(RAMBlock *block, void *opaque)
++{
++    void *host = qemu_ram_get_host_addr(block);
++    size_t size = QEMU_ALIGN_DOWN(qemu_ram_get_used_length(block),
++                                  qemu_real_host_page_size());
++
++    if (host && size) {
++        mmap(host, size, PROT_READ | PROT_WRITE,
++             MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    }
++    return 0;
++}
++
+ int qemu_ios_main(int argc, char **argv)
+ {
+     int status;
+@@ -61,6 +81,7 @@ int qemu_ios_main(int argc, char **argv)
+      * queued onto a context nobody services. */
+     qemu_ios_ui_vm_stopped();
+     qemu_cleanup(status);
++    qemu_ram_foreach_block(free_block, NULL);
+     bql_unlock();
+     replay_mutex_unlock();
+ 
+diff --git a/contrib/macos-app/make-dylib-macos.sh b/contrib/macos-app/make-dylib-macos.sh
+index 7b7e0ae..88c3520 100755
+--- a/contrib/macos-app/make-dylib-macos.sh
++++ b/contrib/macos-app/make-dylib-macos.sh
+@@ -64,6 +64,7 @@ echo >> macos-link-dylib.sh
+ # Only what the app calls; everything else stays private.
+ cat > macos-exports.syms <<'SYMS'
+ _qemu_ios_main
++_qemu_ios_use_code_memory
+ _qemu_ios_device_info
+ _qemu_ios_device_info_at
+ _qemu_ios_ui_attach
+diff --git a/tcg/region.c b/tcg/region.c
+index 9cee822..e9b9986 100644
+--- a/tcg/region.c
++++ b/tcg/region.c
+@@ -792,11 +792,37 @@ static int alloc_code_gen_buffer_splitwx(size_t size, Error **errp)
+     return -1;
+ }
+ 
++/*
++ * Memory from the app, which is mapped twice: once to be executed, and once to
++ * be written. See Sources/EngineLibrary.h of the app.
++ */
++static void *app_executable, *app_writable;
++static size_t app_size;
++
++void qemu_ios_use_code_memory(void *executable, void *writable, size_t size);
++void qemu_ios_use_code_memory(void *executable, void *writable, size_t size)
++{
++    app_executable = executable;
++    app_writable = writable;
++    app_size = size;
++}
++
+ static int alloc_code_gen_buffer(size_t size, int splitwx, Error **errp)
+ {
+     ERRP_GUARD();
+     int prot, flags;
+ 
++    if (app_size) {
++        if (size > app_size) {
++            error_setg(errp, "the app has less memory for generated code");
++            return -1;
++        }
++        region.start_aligned = app_writable;
++        region.total_size = size;
++        tcg_splitwx_diff = (uintptr_t)app_executable - (uintptr_t)app_writable;
++        return PROT_READ | PROT_WRITE;
++    }
++
+     if (splitwx) {
+         prot = alloc_code_gen_buffer_splitwx(size, errp);
+         if (prot >= 0) {

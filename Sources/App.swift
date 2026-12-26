@@ -31,10 +31,14 @@ struct ClassicRootView: View {
                 pages
             }
         }
-        .onAppear { fileStore.refreshJITStatus() }
+        .onAppear { fileStore.waitForJIT() }
         .onChange(of: scenePhase) { _, phase in
             fileStore.setInBackground(phase == .background)
-            if phase == .active { fileStore.refreshJITStatus() }
+            if phase == .active {
+                fileStore.waitForJIT()
+            } else {
+                fileStore.stopWaitingForJIT()
+            }
         }
     }
 
