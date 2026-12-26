@@ -8,6 +8,8 @@
 //     Prints the arguments to start it with, one per line.
 // DeviceTest repair <the nand folder in a device's changes>
 //     Puts the flash of a stopped iPhone or iPod touch 1G in order, as starting it does.
+// DeviceTest volumes <device> <new folder>
+//     Writes the volumes of a stopped device (2.0 or later) as HFS+ images, to look at its logs and files.
 
 import FirmwareKit
 import Foundation
@@ -63,6 +65,13 @@ case "arguments" where command.count == 7:
 case "repair" where command.count == 2:
     let start = Date()
     print(try N45FTL.repair(nand: url(1)) ? "repaired" : "nothing to do", String(format: "in %.2f s", -start.timeIntervalSinceNow))
+case "volumes" where command.count == 3:
+    try FileManager.default.createDirectory(at: url(2), withIntermediateDirectories: false)
+    for volume in try VolumeRebuild.rebuild(base: url(1).appendingPathComponent("base/nand", isDirectory: true),
+                                            overlay: url(1).appendingPathComponent("changes", isDirectory: true),
+                                            into: url(2)) {
+        print(volume)
+    }
 default:
     print("See main.swift for the arguments.")
     exit(2)

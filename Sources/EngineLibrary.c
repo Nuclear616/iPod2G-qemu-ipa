@@ -27,8 +27,8 @@ bool engine_fail(char *error_message, size_t error_capacity, const char *format,
     return false;
 }
 
-/* Where the app has the framework */
-static bool find_library(const char *name, char *path, size_t capacity) {
+/* Where the app has its frameworks */
+static bool find_frameworks(char *path, size_t capacity) {
     char program[PATH_MAX];
 #ifdef __APPLE__
     uint32_t size = sizeof(program);
@@ -47,29 +47,23 @@ static bool find_library(const char *name, char *path, size_t capacity) {
         return false;
     }
     *slash = 0;
-    return snprintf(path, capacity, "%s/Frameworks/%s.framework/%s", program, name, name) < (int)capacity;
+    return snprintf(path, capacity, "%s/Frameworks", program) < (int)capacity;
 }
 
-/* The folder for copies, without those of earlier runs of the app */
-static bool make_copy_folder(char *path, size_t capacity) {
-    static bool is_clean;
-    const char *temporary = getenv("TMPDIR");
-    if (snprintf(path, capacity, "%s/Engines", temporary ? temporary : "/tmp") >= (int)capacity ||
-        (mkdir(path, 0700) != 0 && errno != EEXIST)) {
-        return false;
-    }
-    DIR *folder = is_clean ? NULL : opendir(path);
+static void remove_tree(const char *path) {
+    DIR *folder = opendir(path);
     if (folder) {
         struct dirent *entry;
         while ((entry = readdir(folder))) {
-            if (entry->d_name[0] != '.') {
-                unlinkat(dirfd(folder), entry->d_name, 0);
+            char inside[PATH_MAX];
+            if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0 &&
+                snprintf(inside, sizeof(inside), "%s/%s", path, entry->d_name) < (int)sizeof(inside)) {
+                remove_tree(inside);
             }
         }
         closedir(folder);
     }
-    is_clean = true;
-    return true;
+    remove(path);
 }
 
 static bool copy_file(const char *from, const char *to) {
@@ -90,11 +84,73 @@ static bool copy_file(const char *from, const char *to) {
     if (input >= 0) {
         close(input);
     }
-    if (!ok) {
-        unlink(to);
-        errno = error;
-    }
+    errno = error;
     return ok;
+}
+
+static bool copy_tree(const char *from, const char *to) {
+    DIR *folder = opendir(from);
+    if (!folder) {
+        return errno == ENOTDIR && copy_file(from, to);
+    }
+    bool ok = mkdir(to, 0700) == 0;
+    struct dirent *entry;
+    while (ok && (entry = readdir(folder))) {
+        char source[PATH_MAX], target[PATH_MAX];
+        if (strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0) {
+            ok = snprintf(source, sizeof(source), "%s/%s", from, entry->d_name) < (int)sizeof(source) &&
+                 snprintf(target, sizeof(target), "%s/%s", to, entry->d_name) < (int)sizeof(target) &&
+                 copy_tree(source, target);
+        }
+    }
+    int error = errno;
+    closedir(folder);
+    errno = error;
+    return ok;
+}
+
+/*
+ * Finds a file of the library that has not been loaded yet: the same one again would only return the library that
+ * has already run. The app contains spare ones, with numbers after their names, which got signed along with it.
+ * After those, this copies the framework. It takes all of it, as its signature covers more than the one file.
+ */
+static bool find_unused(engine_library *library, char *path, size_t capacity) {
+    char frameworks[PATH_MAX - 200], framework[PATH_MAX - 100];
+    if (!find_frameworks(frameworks, sizeof(frameworks))) {
+        return false;
+    }
+    unsigned number = ++library->used_count;
+    if (number == 1) {
+        return snprintf(path, capacity, "%s/%s.framework/%s", frameworks, library->name, library->name) < (int)capacity;
+    }
+    snprintf(path, capacity, "%s/%s%u.framework/%s%u", frameworks, library->name, number, library->name, number);
+    if (access(path, R_OK) == 0) {
+        return true;
+    }
+
+    static bool is_clean;
+    const char *temporary = getenv("TMPDIR");
+    char folder[PATH_MAX - 300], copy[PATH_MAX - 200];
+    if (snprintf(folder, sizeof(folder), "%s/Engines", temporary ? temporary : "/tmp") >= (int)sizeof(folder)) {
+        return false;
+    }
+    if (!is_clean) {
+        remove_tree(folder); /* From earlier runs of the app */
+        is_clean = true;
+    }
+    snprintf(copy, sizeof(copy), "%s/%s-%u", folder, library->name, number);
+    if ((mkdir(folder, 0700) != 0 && errno != EEXIST) || mkdir(copy, 0700) != 0) {
+        return false;
+    }
+    snprintf(framework, sizeof(framework), "%s/%s.framework", frameworks, library->name);
+    snprintf(path, capacity, "%s/%s.framework", copy, library->name);
+    if (!copy_tree(framework, path)) {
+        int error = errno;
+        remove_tree(copy);
+        errno = error;
+        return false;
+    }
+    return snprintf(path, capacity, "%s/%s.framework/%s", copy, library->name, library->name) < (int)capacity;
 }
 
 bool engine_library_load(engine_library *library, char *error_message, size_t error_capacity) {
@@ -102,28 +158,15 @@ bool engine_library_load(engine_library *library, char *error_message, size_t er
         return true;
     }
     char path[PATH_MAX];
-    if (!find_library(library->name, path, sizeof(path))) {
-        return engine_fail(error_message, error_capacity, "The emulator could not be found.");
-    }
-    if (library->is_used) {
-        /* The same file again would only return the library that has already run. */
-        static unsigned number;
-        char folder[PATH_MAX - 100], copy[PATH_MAX];
-        if (!make_copy_folder(folder, sizeof(folder))) {
-            return engine_fail(error_message, error_capacity, "The emulator could not be copied: %s", strerror(errno));
-        }
-        snprintf(copy, sizeof(copy), "%s/%s-%u", folder, library->name, ++number);
-        if (!copy_file(path, copy)) {
-            return engine_fail(error_message, error_capacity, "The emulator could not be copied: %s", strerror(errno));
-        }
-        strcpy(path, copy);
+    if (!find_unused(library, path, sizeof(path))) {
+        return engine_fail(error_message, error_capacity, "The emulator could not be copied: %s", strerror(errno));
     }
     /* Nothing ever closes it: some of its threads never end. */
     void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!handle) {
         const char *problem = dlerror();
         return engine_fail(error_message, error_capacity, "%s: %s",
-                           library->is_used ? "Close and reopen the app, and enable JIT again. iOS did not load the emulator twice"
+                           library->is_used ? "Close and reopen the app, and enable JIT again. iOS did not load the emulator again"
                                             : "The emulator could not be loaded", problem ? problem : "unknown error");
     }
     for (size_t i = 0; i < library->symbol_count; i++) {

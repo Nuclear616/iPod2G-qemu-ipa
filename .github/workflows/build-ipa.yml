@@ -156,6 +156,8 @@ jobs:
           python guest/make-tools.py build/guest/guest-tools.json build/lighttouch-guest-tools/it_keybag*
           cp build/lighttouch/COPYING.LightTouchEngine build/guest/
           chmod 755 build/lighttouch/LightTouchEngine.framework/LightTouchEngine
+          bash engine/make-spares.sh build/lighttouch/LightTouchEngine.framework 5 build/spares
+          bash engine/make-spares.sh build/ipod-engine/IPodEngine.framework 3 build/spares
           bash engine/lighttouch/prepare-converter.sh upstream-lighttouchmac
 
       - name: Generate Xcode project
@@ -227,7 +229,9 @@ jobs:
           plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$(dirname "$APP")/Info.plist"
           for file in Assets.car cacert.pem firmware-catalog.json guest-tools.json SupportedDevices.json \
             Frameworks/LightTouchEngine.framework/LightTouchEngine Frameworks/LightTouchEngine.framework/Info.plist \
-            Frameworks/IPodEngine.framework/IPodEngine Frameworks/IPodEngine.framework/Info.plist; do
+            Frameworks/IPodEngine.framework/IPodEngine Frameworks/IPodEngine.framework/Info.plist \
+            Frameworks/{LightTouchEngine{2..5},IPodEngine{2,3}}.framework/Info.plist \
+            Frameworks/LightTouchEngine5.framework/LightTouchEngine5 Frameworks/IPodEngine3.framework/IPodEngine3; do
             test -s "$(dirname "$APP")/$file" || { echo "missing $file" >&2; exit 1; }
           done
           du -sh "$(dirname "$APP")"

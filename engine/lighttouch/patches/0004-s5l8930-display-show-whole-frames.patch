@@ -1,0 +1,218 @@
+diff --git a/hw/arm/ipod_touch_scaler.c b/hw/arm/ipod_touch_scaler.c
+index 015f79e..d0c08da 100644
+--- a/hw/arm/ipod_touch_scaler.c
++++ b/hw/arm/ipod_touch_scaler.c
+@@ -334,6 +334,8 @@ static uint64_t scaler_read(void *opaque, hwaddr off, unsigned size)
+     return s->regs[off / 4];
+ }
+ 
++unsigned ipod_scaler_frames;
++
+ /*
+  * A transfer ends some time after its start, as the block's does: 1 ns a destination pixel (0.6 ms for 640x960), at
+  * least 20 us. The pixels are written at the start; the busy bit (+0x4 bit 0) stays set and the done interrupt waits
+@@ -348,6 +350,7 @@ static void scaler_complete(void *opaque)
+ {
+     IPodScalerState *s = opaque;
+ 
++    ipod_scaler_frames++;
+     s->regs[1] &= ~1u;
+     s->regs[3] |= 1;
+     scaler_irq(s);
+diff --git a/hw/arm/s5l8930_display.c b/hw/arm/s5l8930_display.c
+index 6601ab9..2cc70be 100644
+--- a/hw/arm/s5l8930_display.c
++++ b/hw/arm/s5l8930_display.c
+@@ -73,6 +73,8 @@
+ 
+ #define VBL_PERIOD_NS(s)    (NANOSECONDS_PER_SECOND / (s)->refresh_hz)   /* 60 Hz unless "refresh-hz" */
+ #define QUIET_RELATCH_VBLS  15        /* ~250 ms without a swap */
++#define SETTLED_VBLS        6         /* ~100 ms without a change */
++#define UNSETTLED_VBLS      60        /* ~1 s of changes: something that never swaps, so it is shown as it is */
+ 
+ OBJECT_DECLARE_SIMPLE_TYPE(S5L8930DisplayState, S5L8930_DISPLAY)
+ 
+@@ -84,6 +86,8 @@ typedef struct {
+     uint32_t pkt_off;
+     uint32_t swap_id;
+     bool swap_pending;       /* a swap arrived since the last VBL */
++    uint32_t swap_words;     /* words of the swap that are still to come */
++    S5L8930DisplayState *scanned; /* pipe0: the display that shows its layers */
+     uint32_t panel;          /* pipe0: w << 16 | h of a panel= override (issue #21), 0 = none */
+     uint32_t native;         /* pipe0: w << 16 | h of the board's panel, the geometry iBoot programs */
+     bool h5p;               /* configured register generation, not guest runtime state */
+@@ -167,6 +171,10 @@ struct S5L8930DisplayState {
+     DisplaySurface *shown_surface;
+     int shown;               /* 0 nothing known, 1 the latched front at shown_gen, 2 dark */
+     unsigned quiet_vbls;     /* VBLs since the last swap */
++    unsigned scaler_frames;  /* ipod_scaler_frames at the last VBL */
++    uint64_t unsettled;      /* a hash of the layers' bytes when a quiet VBL last found others than the front's */
++    unsigned settled_vbls;   /* for how many VBLs they have stayed the same */
++    unsigned unsettled_vbls; /* for how many VBLs they have not been the front's */
+     uint32_t swaps;          /* swaps latched since reset: frames the panel showed ("swaps") */
+     FrameTimeline ftl;       /* per-vsync latched-frame ring in guest-virtual time */
+     uint32_t stop_after;     /* "stop-after-vsyncs": pause the VM after this many more vsyncs (0 = off) */
+@@ -241,6 +249,8 @@ static uint64_t pipe_read(void *opaque, hwaddr addr, unsigned size)
+ }
+ 
+ static void pipe_fifo_write_word(DisplayPipe *p, uint32_t val);
++static void front_latch(S5L8930DisplayState *s, bool finished);
++static bool front_has_layers(S5L8930DisplayState *s);
+ 
+ static void pipe_fifo_write(DisplayPipe *p, uint32_t val)
+ {
+@@ -252,10 +262,19 @@ static void pipe_fifo_write(DisplayPipe *p, uint32_t val)
+      */
+     if ((val & 0x80000000) && p->pkt_left == 0) {
+         p->swap_id = val & 0xffff;
++        p->swap_words = val >> 16 & 0x3ff;
+         p->swap_pending = true;
+         return;
+     }
+     pipe_fifo_write_word(p, val);
++    /*
++     * With one page (MBX2D_PAGE_FLIP=0), software CoreAnimation clears it for the next frame right after it has
++     * queued this one. At the VBL, a picture that takes long to draw was therefore half drawn in most frames of an
++     * animation, so this takes it when all of the swap's words are there.
++     */
++    if (p->swap_words && --p->swap_words == 0 && p->scanned) {
++        front_latch(p->scanned, true);
++    }
+ }
+ 
+ static void pipe_fifo_write_word(DisplayPipe *p, uint32_t val)
+@@ -300,7 +319,6 @@ static const MemoryRegionOps pipe_ops = {
+     .impl.max_access_size = 4,
+ };
+ 
+-static void front_latch(S5L8930DisplayState *s);
+ static void clcd_update_irq(S5L8930DisplayState *s);
+ 
+ /*
+@@ -379,9 +397,6 @@ static void vbl_tick(void *opaque)
+         qemu_system_vmstop_request(RUN_STATE_PAUSED);
+     }
+ 
+-    /* Measured with tests/ipad1/tearcheck.py: latching here left 5.2% bad
+-     * frames (6.6% on a rerun) against 10.4% for the live buffer, and 8.9%
+-     * when latched as the swap's last FIFO word arrived. */
+     /*
+      * IT_JANK_STALL_EVERY=N (test knob, like IT_VSYNC_DIVISOR): hold a pending
+      * swap for one extra vsync every Nth stall opportunity, injecting a
+@@ -421,7 +436,10 @@ static void vbl_tick(void *opaque)
+         s->pipe[0].swap_pending = false;
+         s->quiet_vbls = 0;
+         s->swaps++;
+-        front_latch(s);
++        if (s->pipe[0].swap_words || !front_has_layers(s)) {    /* not latched as its last word arrived */
++            s->pipe[0].swap_words = 0;
++            front_latch(s, true);
++        }
+     } else if (++s->quiet_vbls >= QUIET_RELATCH_VBLS) {
+         /*
+          * No swap for a quarter second, yet the buffer can still change:
+@@ -429,9 +447,12 @@ static void vbl_tick(void *opaque)
+          * writes each magnified frame straight into the scanned-out buffer.
+          * Real scanout reads memory live, so follow it: re-latch every VBL
+          * while no swaps come. Swapping clients are latched on their swaps.
++         * What the CPU writes meanwhile may be a frame that takes long, so
++         * that is only shown once it stays the same.
+          */
+-        front_latch(s);
++        front_latch(s, s->scaler_frames != ipod_scaler_frames);
+     }
++    s->scaler_frames = ipod_scaler_frames;
+     s->pipe[1].swap_pending = false;
+     pipe_frame_end(&s->pipe[0]);
+     pipe_frame_end(&s->pipe[1]);
+@@ -992,7 +1013,22 @@ static bool compose(S5L8930DisplayState *s, unsigned w, unsigned h, uint32_t *ou
+     }
+     return true;
+ }
+-static void front_latch(S5L8930DisplayState *s)
++
++/* Whether the front was composed from the layers as they are set up now. */
++static bool front_has_layers(S5L8930DisplayState *s)
++{
++    unsigned w, h;
++    uint32_t key[4];
++    UILayer u[2];
++    bool on[2];
++
++    panel_size(s, &w, &h);
++    return layers(s, w, h, u, on, key) == s->front_valid &&
++           (!s->front_valid || (!memcmp(key, s->front_key, sizeof(key)) && !memcmp(u, s->src_layers, sizeof(u))));
++}
++
++/* Takes the picture that the layers have. One that is not finished waits until its bytes have settled. */
++static void front_latch(S5L8930DisplayState *s, bool finished)
+ {
+     unsigned w, h;
+     size_t need;
+@@ -1027,8 +1063,28 @@ static void front_latch(S5L8930DisplayState *s)
+     if (valid && !video && valid == s->front_valid && !memcmp(key, s->front_key, sizeof(key)) &&
+         len == s->src_len && !memcmp(u, s->src_layers, sizeof(u)) &&
+         !memcmp(s->src_next, s->src, len)) {
++        s->settled_vbls = s->unsettled_vbls = 0;
+         return;
+     }
++    if (!finished) {
++        uint64_t hash = len;
++
++        for (size_t i = 0; i + 8 <= len; i += 8) {
++            hash = (hash ^ ldq_he_p(s->src_next + i)) * 0x100000001b3ull;
++            hash ^= hash >> 32;
++        }
++        if (hash != s->unsettled) {
++            s->unsettled = hash;
++            s->settled_vbls = 0;
++        }
++        if (++s->settled_vbls < SETTLED_VBLS && ++s->unsettled_vbls < UNSETTLED_VBLS) {
++            return;
++        }
++    }
++    if (finished || s->settled_vbls >= SETTLED_VBLS) {
++        s->unsettled_vbls = 0;
++    }
++    s->settled_vbls = 0;
+     if (valid) {
+         uint8_t *t = s->src;
+         s->src = s->src_next;
+@@ -1145,6 +1201,7 @@ static void s5l8930_display_reset(DeviceState *dev)
+         memset(s->pipe[i].regs, 0, sizeof(s->pipe[i].regs));
+         s->pipe[i].pkt_left = s->pipe[i].pkt_off = s->pipe[i].swap_id = 0;
+         s->pipe[i].swap_pending = false;
++        s->pipe[i].swap_words = 0;
+     }
+     memset(s->clcd, 0, sizeof(s->clcd));
+     memset(s->lut, 0, sizeof(s->lut));
+@@ -1211,6 +1268,7 @@ static void s5l8930_display_realize(DeviceState *dev, Error **errp)
+     s->vbl = timer_new_ns(QEMU_CLOCK_VIRTUAL, vbl_tick, s);
+     s->con = graphic_console_init(dev, 0, &display_gfx_ops, s);
+     s->pipe[0].native = s->width << 16 | s->height;
++    s->pipe[0].scanned = s;
+     s->pipe[0].h5p = s->pipe[1].h5p = s->h5p;
+     if (s->pw || s->ph) {
+         if (s->pw < 64 || s->ph < 64 || s->pw > 2047 || s->ph > 2047) {
+@@ -1280,7 +1338,7 @@ static int s5l8930_display_post_load(void *opaque, int version_id)
+ {
+     /* The latched frame is host memory and was not saved: take it again
+      * from the restored guest RAM so the panel resumes on a whole frame. */
+-    front_latch(opaque);
++    front_latch(opaque, true);
+     pipes_update_irq(opaque);
+     gamma_update(opaque);
+     clcd_update_irq(opaque);
+diff --git a/include/hw/arm/s5l8930.h b/include/hw/arm/s5l8930.h
+index 10c00b9..ccacd02 100644
+--- a/include/hw/arm/s5l8930.h
++++ b/include/hw/arm/s5l8930.h
+@@ -291,6 +291,8 @@ void ipod_scaler_set_iommu(DeviceState *scaler,
+                            hwaddr (*xlate)(void *opaque, uint32_t va, unsigned sid),
+                            void *opaque, unsigned sid);
+ void ipod_scaler_set_version(DeviceState *scaler, uint32_t version);
++/* How many pictures it has written */
++extern unsigned ipod_scaler_frames;
+ 
+ void s5l8930_cdma_set_source(DeviceState *dev, hwaddr base, hwaddr size,
+                              uint32_t (*avail)(void *opaque, hwaddr addr, bool to_device),

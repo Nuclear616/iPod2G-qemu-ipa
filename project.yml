@@ -30,6 +30,31 @@ targets:
         embed: true
         link: false
         codeSign: false
+      # For the later starts, as QEMU can only be initialized once: from engine/make-spares.sh
+      - framework: build/spares/LightTouchEngine2.framework
+        embed: true
+        link: false
+        codeSign: false
+      - framework: build/spares/LightTouchEngine3.framework
+        embed: true
+        link: false
+        codeSign: false
+      - framework: build/spares/LightTouchEngine4.framework
+        embed: true
+        link: false
+        codeSign: false
+      - framework: build/spares/LightTouchEngine5.framework
+        embed: true
+        link: false
+        codeSign: false
+      - framework: build/spares/IPodEngine2.framework
+        embed: true
+        link: false
+        codeSign: false
+      - framework: build/spares/IPodEngine3.framework
+        embed: true
+        link: false
+        codeSign: false
     # Adds to the generated one what has no build setting that works.
     info:
       path: build/Info.plist

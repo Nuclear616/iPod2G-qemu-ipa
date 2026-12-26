@@ -21,6 +21,7 @@ typedef struct {
     size_t symbol_count;
     bool is_loaded;
     bool is_used;
+    unsigned used_count; /* How many files of it have been tried */
 } engine_library;
 
 /*
