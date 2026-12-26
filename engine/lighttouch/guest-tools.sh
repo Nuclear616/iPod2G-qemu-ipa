@@ -63,22 +63,44 @@ build armv6 it_keybag-armv6 \
 build_iphone5_tools() {
   export GUEST_ARCH=armv7
   . "$CONTRIB/armv6-toolchain/armv6.sh"
-  # One libSystem.tbd with every name these tools resolve against libSystem,
-  # collected by compiling their sources once (the link below reuses it).
+
+  # A private SDK for these recipes: the iPhone headers that the it_keybag SDK
+  # already points at, plus the compiler's own headers (stdbool.h and friends),
+  # which -nostdinc hides and the recipes expect the SDK to carry. Kept apart
+  # from the it_keybag SDK so that build above is untouched.
+  local sdk="$WORK/sdk-iphone5" entry base
+  mkdir -p "$sdk/usr/lib" "$sdk/usr/include"
+  for entry in "$WORK/sdk/usr/include"/*; do
+    ln -sfn "$entry" "$sdk/usr/include/$(basename "$entry")"
+  done
+  for entry in "$RESOURCES"/*.h; do
+    base="$(basename "$entry")"
+    [ -e "$sdk/usr/include/$base" ] || ln -s "$entry" "$sdk/usr/include/$base"
+  done
+  # The recipes read the SDK by these names; the one stub serves every slice.
+  export ARMV6_SDK="$sdk" IPOD_SDK="$sdk" IPAD_SDK="$sdk" LDID=ldid
+
   local sources=(
     it-restore/restore.c it-restore/data.c it-restore/mobilegestalt-parent.c
     it-restore/mobilegestalt-worker.c it-proxy/itproxy.c it-proxy/httpget.c
     it-proxy/ittrust.c it-agent/it_agent.c it-agent/it_typein.c
-    launchd-cache/cache-marker.c armv6-toolchain/crt1old.c
+    launchd-cache/cache-marker.c appsync/launcher.c armv6-toolchain/crt1old.c
   )
+  # One libSystem.tbd with every name these tools resolve against libSystem. The
+  # recipes compile fortified, so the sources are compiled both with and without
+  # _FORTIFY_SOURCE and the names unioned, to carry the *_chk variants too.
   : > "$WORK/a6.syms"
-  local source object
-  for source in "${sources[@]}"; do
-    object="$WORK/a6-$(basename "$source").o"
-    if cc6 "$CONTRIB/$source" "$object" -isystem "$RESOURCES" -D_FORTIFY_SOURCE=0 2>/dev/null; then
-      xcrun nm -u "$object" | awk '{ print $NF }' >> "$WORK/a6.syms"
-    fi
-  done
+  local source
+  collect() { # extra compiler flags for this pass
+    for source in "${sources[@]}"; do
+      if cc6 "$CONTRIB/$source" "$WORK/a6-sym.o" -isystem "$RESOURCES" "$@" 2>/dev/null; then
+        xcrun nm -u "$WORK/a6-sym.o" | awk '{ print $NF }' >> "$WORK/a6.syms"
+      fi
+      rm -f "$WORK/a6-sym.o"
+    done
+  }
+  collect -D_FORTIFY_SOURCE=0
+  collect
   local names
   names="$(sort -u "$WORK/a6.syms" | paste -sd, - | sed 's/,/, /g')"
   [ -z "$names" ] || names="$names, "
@@ -91,10 +113,8 @@ build_iphone5_tools() {
     echo '  - targets: [ armv7-ios ]'
     echo "    symbols: [ ${names}dyld_stub_binder ]"
     echo '...'
-  } > "$WORK/sdk/usr/lib/libSystem.tbd"
+  } > "$sdk/usr/lib/libSystem.tbd"
 
-  # The recipes read the SDK by these names; the one stub serves every slice.
-  export IPOD_SDK="$WORK/sdk" IPAD_SDK="$WORK/sdk" LDID=ldid
   local failed=()
   recipe() { # <contrib directory> [build.sh arguments...]
     if ! bash "$CONTRIB/$1/build.sh" "${@:2}" >"$WORK/$1.log" 2>&1; then
