@@ -1,0 +1,95 @@
+name: Build the LightTouch engine
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "engine/lighttouch/**"
+      - ".github/scripts/build-ios-sysroot.sh"
+      - ".github/workflows/build-lighttouch-engine.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: lighttouch-engine-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Checkout app repository
+        uses: actions/checkout@v4
+
+      - name: Checkout the engine of LightTouch
+        uses: actions/checkout@v4
+        with:
+          repository: samhenrigold/qemu-ios
+          ref: 5cf978107abc26e3a5cb60996b964c0ad39424ef
+          path: upstream-lighttouch
+          submodules: false
+
+      - name: Checkout UTM iOS dependency build helpers
+        uses: actions/checkout@v4
+        with:
+          repository: utmapp/UTM
+          ref: 3d4b8d8cb1ce93a8b1a9610695c12487685f0c15
+          path: upstream-utm
+          sparse-checkout: |
+            patches/sources
+            scripts/build_dependencies.sh
+            scripts/fixup.sh
+
+      - name: Install iOS cross-build tools
+        run: |
+          brew install autoconf automake libtool meson ninja pkg-config gettext cmake glib bison jq
+          echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+
+      - name: Set up supported Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install QEMU Python build helper
+        run: python -m pip install --upgrade pip setuptools distlib six pyparsing pyyaml mako
+
+      - name: Restore iOS dependency sysroot
+        id: sysroot
+        uses: actions/cache/restore@v4
+        with:
+          path: upstream-utm/scripts/sysroot-iOS-arm64
+          key: ios-sysroot-${{ runner.os }}-${{ hashFiles('.github/scripts/build-ios-sysroot.sh', 'upstream-utm/scripts/build_dependencies.sh') }}
+
+      - name: Build the engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          if ! bash engine/lighttouch/build.sh upstream-lighttouch upstream-utm build/lighttouch > build/lighttouch-build.log 2>&1; then
+            grep -nE "error:|FAILED|ERROR|Undefined symbols" build/lighttouch-build.log | head -n 60 || true
+            tail -n 120 build/lighttouch-build.log
+            exit 1
+          fi
+          tail -n 25 build/lighttouch-build.log
+
+      - name: Save iOS dependency sysroot
+        if: always() && steps.sysroot.outputs.cache-hit != 'true' && hashFiles('upstream-utm/scripts/sysroot-iOS-arm64/.complete') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: upstream-utm/scripts/sysroot-iOS-arm64
+          key: ${{ steps.sysroot.outputs.cache-primary-key }}
+
+      - name: Upload the engine
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lighttouch-engine
+          path: |
+            build/lighttouch/
+            build/lighttouch-build.log
+          if-no-files-found: warn
+          retention-days: 14

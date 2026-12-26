@@ -1,0 +1,56 @@
+diff --git a/meson.build b/meson.build
+index 2ec0253..23e2613 100644
+--- a/meson.build
++++ b/meson.build
+@@ -506,7 +506,11 @@ if host_os == 'windows'
+ elif host_os == 'emscripten'
+   supported_backends += ['wasm']
+ else
+-  if host_os != 'darwin' and cc.links(ucontext_probe)
++  # iOS has neither ucontext nor a usable sigaltstack; use libucontext there.
++  if cc.has_header('libucontext/libucontext.h')
++    supported_backends += ['ucontext']
++    add_project_arguments('-DCONFIG_LIBUCONTEXT', language: 'c')
++  elif host_os != 'darwin' and cc.links(ucontext_probe)
+     supported_backends += ['ucontext']
+   endif
+   supported_backends += ['sigaltstack']
+@@ -1241,7 +1245,7 @@ host_opengl = dependency('appleframeworks', modules: 'OpenGL',
+ host_gles = dependency('appleframeworks',
+                        modules: ['OpenGLES', 'Foundation', 'IOSurface',
+                                  'CoreFoundation'],
+-                       required: false)
++                       required: get_option('ltm_opengles'))
+ # The ANGLE renderer: on macOS beside CGL (chosen per boot with -M ...,gl-renderer=angle) unless
+ # -Dltm_angle_only=true is set; on Linux/Windows (where Apple OpenGL/OpenGLES frameworks do not exist)
+ # it builds standalone as the sole GL renderer. It needs ANGLE's headers to build and opens libEGL
+diff --git a/meson_options.txt b/meson_options.txt
+index cc2f7d7..b9808fc 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -394,4 +394,5 @@ option('strict_rust_lints', type: 'boolean', value: false,
+        description: 'Enable stricter set of Rust warnings')
+ 
+ option('ltm_angle_prefix', type: 'string', value: '', description: 'ANGLE checkout or prefix to build the ANGLE renderer against')
++option('ltm_opengles', type: 'feature', value: 'auto', description: 'Render the guest\'s OpenGL ES with the OpenGLES framework of iOS')
+ option('ltm_angle_only', type: 'boolean', value: false, description: 'Build with only the ANGLE renderer (no CGL; automatic on non-macOS hosts)')
+diff --git a/util/coroutine-ucontext.c b/util/coroutine-ucontext.c
+index 8ef603d..6f47a0a 100644
+--- a/util/coroutine-ucontext.c
++++ b/util/coroutine-ucontext.c
+@@ -23,7 +23,15 @@
+ #define _FORTIFY_SOURCE 0
+ 
+ #include "qemu/osdep.h"
++#ifdef CONFIG_LIBUCONTEXT
++#include <libucontext/libucontext.h>
++#define ucontext_t libucontext_ucontext_t
++#define getcontext libucontext_getcontext
++#define makecontext libucontext_makecontext
++#define swapcontext libucontext_swapcontext
++#else
+ #include <ucontext.h>
++#endif
+ #include "qemu/coroutine_int.h"
+ #include "qemu/coroutine-tls.h"
+ 

@@ -6,9 +6,10 @@ on:
     paths:
       - "Sources/**"
       - "engine/**"
+      - "!engine/lighttouch/**"
       - "guest/**"
       - "project.yml"
-      - ".github/scripts/build-ios-qemu-runtime.sh"
+      - ".github/scripts/build-ios-*.sh"
       - ".github/workflows/build-ipa.yml"
       - ".github/workflows/build-qemu-ios-core.yml"
   workflow_dispatch:
@@ -71,7 +72,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: upstream-utm/scripts/sysroot-iOS-arm64
-          key: ios-sysroot-${{ runner.os }}-${{ hashFiles('.github/scripts/build-ios-qemu-runtime.sh', 'upstream-utm/scripts/build_dependencies.sh') }}
+          key: ios-sysroot-${{ runner.os }}-${{ hashFiles('.github/scripts/build-ios-sysroot.sh', 'upstream-utm/scripts/build_dependencies.sh') }}
 
       - name: Build QEMU ARM runtime and iOS dependencies
         shell: bash

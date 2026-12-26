@@ -1,0 +1,11 @@
+diff --git a/configs/devices/arm-softmmu/lighttouch.mak b/configs/devices/arm-softmmu/lighttouch.mak
+new file mode 100644
+index 0000000..730948e
+--- /dev/null
++++ b/configs/devices/arm-softmmu/lighttouch.mak
+@@ -0,0 +1,5 @@
++# Only the devices of LightTouch, for the iOS app.
++CONFIG_IPOD_TOUCH_1G=y
++CONFIG_IPOD_TOUCH_2G=y
++CONFIG_IPAD1=y
++CONFIG_USB_HID=y
