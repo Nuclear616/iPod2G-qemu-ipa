@@ -188,8 +188,8 @@ int qemu_ios_start(qemu_ios_paths paths, char *error_message, size_t error_capac
     if (!atomic_compare_exchange_strong(&engine_state, &expected, QEMU_IOS_STATE_STARTING)) {
         return fail(error_message, error_capacity,
                     expected == QEMU_IOS_STATE_FINISHED
-                        ? "Close and reopen the app to boot the iPod again."
-                        : "The iPod is already running.");
+                        ? "Close and reopen the app first, and enable JIT again."
+                        : "A device is already running.");
     }
 
     pthread_t thread;

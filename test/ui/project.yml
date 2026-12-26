@@ -1,0 +1,38 @@
+# The app for the simulator, to look at its pages. See .github/workflows/ui-pictures.yml.
+name: UITest
+options:
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  FirmwareKit:
+    path: ../../upstream-lighttouchmac/Packages/FirmwareKit
+  HostRuntime:
+    path: ../../upstream-lighttouchmac/Packages/HostRuntime
+targets:
+  UITest:
+    type: application
+    platform: iOS
+    sources:
+      - path: ../../Sources
+        excludes: [QEMURuntime.c]
+      - path: stubs.c
+    dependencies:
+      - package: FirmwareKit
+      - package: HostRuntime
+    info:
+      path: ../../build/ui/Info.plist
+      properties:
+        CFBundleShortVersionString: "0.6.1"
+        UILaunchScreen: {}
+        UIDesignRequiresCompatibility: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: test.ui
+        SWIFT_VERSION: "5.9"
+        SWIFT_OBJC_BRIDGING_HEADER: ../../Sources/QEMURuntime.h
+        HEADER_SEARCH_PATHS: ../../Sources
+        OTHER_LDFLAGS: -lz
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGNING_ALLOWED: NO

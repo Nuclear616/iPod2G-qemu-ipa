@@ -137,7 +137,7 @@ enum FirmwareInstaller {
         }
         let unpacked = work.appendingPathComponent("nand", isDirectory: true)
         try unpack(download, to: unpacked) { fraction in
-            progress("Unpacking the iPod’s storage…", downloadShare + (1 - downloadShare) * fraction)
+            progress("Unpacking the storage…", downloadShare + (1 - downloadShare) * fraction)
         }
         try manager.moveItem(at: unpacked, to: folder.appendingPathComponent("nand", isDirectory: true))
     }

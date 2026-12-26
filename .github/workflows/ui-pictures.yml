@@ -1,0 +1,83 @@
+name: Take pictures of the app
+
+on:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "Sources/*.swift"
+      - "test/ui/**"
+      - ".github/workflows/ui-pictures.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ui-pictures-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pictures:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout app repository
+        uses: actions/checkout@v4
+
+      - name: Checkout the app of LightTouch
+        uses: actions/checkout@v4
+        with:
+          repository: samhenrigold/lighttouchmac
+          ref: d3d53f39ebc7f15261319d8e7efac6bb5c189a50
+          path: upstream-lighttouchmac
+          sparse-checkout: Packages
+          submodules: false
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          bash engine/lighttouch/prepare-converter.sh upstream-lighttouchmac
+          xcodegen generate --spec test/ui/project.yml
+
+      - name: Restore what was compiled before
+        id: compiled
+        uses: actions/cache/restore@v4
+        with:
+          path: build/DerivedData
+          key: ui-compiled-${{ github.run_id }}
+          restore-keys: ui-compiled-
+
+      - name: Build for the simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          DEVELOPER_DIR="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR
+          if ! xcodebuild -project test/ui/UITest.xcodeproj -scheme UITest -configuration Debug -sdk iphonesimulator \
+            -derivedDataPath build/DerivedData -skipMacroValidation -skipPackagePluginValidation \
+            ONLY_ACTIVE_ARCH=YES ARCHS=arm64 build > build/ui-build.log 2>&1; then
+            grep -E -A6 "error: |^ld: |^Undefined symbols" build/ui-build.log > build/ui-errors.log || true
+            cut -c1-400 build/ui-errors.log | head -n 250
+            tail -n 15 build/ui-build.log | cut -c1-200
+            exit 1
+          fi
+
+      - name: Save what was compiled
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: build/DerivedData
+          key: ${{ steps.compiled.outputs.cache-primary-key }}
+
+      - name: Take the pictures
+        run: bash test/ui/pictures.sh build/DerivedData/Build/Products/Debug-iphonesimulator/UITest.app build/pictures
+
+      - name: Upload the pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-pictures
+          path: build/pictures/
+          if-no-files-found: warn
+          retention-days: 14

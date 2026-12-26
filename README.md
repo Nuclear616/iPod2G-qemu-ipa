@@ -7,14 +7,14 @@ An iOS app that emulates the iPod touch 2G (N72AP) and other old iPhones, iPods 
 
 The iOS workflow builds and links an ARM system QEMU runtime into an unsigned IPA. It downloads or imports the firmware files, and has a threaded QEMU start/stop bridge, and a 64 MiB TCG translation cache.
 
-The app includes a StikJIT-compatible split-WX allocator path. On iOS 26 and later, QEMU prepares its executable translation region through StikJIT's universal breakpoint protocol. The app checks for SideStore's debugger attachment and a usable JIT mapping before enabling Boot. The guest has been seen running to its home screen and into Safari on an iPhone; everything else has been tested with the headless Linux build.
+The app includes a StikJIT-compatible split-WX allocator path. On iOS 26 and later, QEMU prepares its executable translation region through StikJIT's universal breakpoint protocol. The app checks for SideStore's debugger attachment and a usable JIT mapping before it starts a device. The guest has been seen running to its home screen and into Safari on an iPhone; everything else has been tested with the headless Linux build.
 
 ## Using StikJIT
 
 1. Install the IPA in a way that preserves `get-task-allow`, for example with SideStore.
-2. Tap **Enable** on the Boot screen. This opens StikDebug, which has to be installed and set up, with the **universal** script. SideStore's own JIT option works too; select the universal script there on iOS 26+.
-3. Return to the app. The Boot screen should show JIT as ready.
-4. Tap **Download the files**, or import matching BootROM, NOR and NAND images for the iPod touch 2G on the Files page.
+2. Tap **Enable** on the Home page. This opens StikDebug, which has to be installed and set up, with the **universal** script. SideStore's own JIT option works too; select the universal script there on iOS 26+.
+3. Return to the app. The Home page should show JIT as ready.
+4. Tap **Start** next to one of your iOS versions. The **iOS Versions** page has all that you can get.
 
 The QEMU cache is prepared before the universal script detaches. If no debugger is attached or does not run the universal script, the app cannot safely execute translated code. The app does not contain StikDebug itself: a process stands still while a debugger attaches to it, so an app cannot do this for itself.
 
@@ -28,17 +28,17 @@ While the guest runs, the app shows its 320×480 screen with touch, a Home butto
 
 The iPod has 7.9 GB, of which about 7.4 GB are free. The file system in the usual images is only 500 MB in size, so it grows to that size at the first boot. This does not take up space on the host until the guest uses it.
 
-What the guest saves goes to `changes.bin` in the folder of the NAND image and is there again after a restart, even if iOS killed the app. As on a real device, the guest writes its files out about every 30 seconds, so the latest changes can be missing then. The image itself is never modified. **Settings → Erase the iPod’s changes** deletes that file.
+What the guest saves goes to `changes.bin` in the folder of the NAND image and is there again after a restart, even if iOS killed the app. As on a real device, the guest writes its files out about every 30 seconds, so the latest changes can be missing then. The image itself is never modified. The trash button next to the version can erase that file only.
 
 `engine/patches/0010-ipod-touch-keep-nand-changes.patch` does this, and explains why it saves logical pages instead of the contents of the flash chips.
 
 ## Firmware files
 
-The app does not contain firmware. **Download the files** gets the three images for iPhone OS 2.1.1 from the [release of the qemu-ios project](https://github.com/devos50/qemu-ios/releases/tag/n72ap_v1), checks their SHA-256 hashes, and unpacks the NAND image. That is a download of 260 MB, and 1.1 GB afterwards. Images that are already there are kept.
+The app does not contain firmware. **Get** next to iPhone OS 2.1.1 gets its three images from the [release of the qemu-ios project](https://github.com/devos50/qemu-ios/releases/tag/n72ap_v1), checks their SHA-256 hashes, and unpacks the NAND image. That is a download of 260 MB, and 1.1 GB afterwards. Images that are already there are kept.
 
 ## Devices and versions
 
-The app has two emulators. The one on the **Boot** page runs the iPod touch 2G with iPhone OS 2.1.1, with Cydia, 8 GB and current certificates. Most of this file is about that one. The other is [the emulator](https://github.com/samhenrigold/qemu-ios) of [Light Touch](https://github.com/samhenrigold/LightTouchMac) by Sam Henri Gold. It runs what is on the **Devices** page: from the original iPhone and iPod touch with iPhone OS 1 to the iPhone 4, the iPod touch 4G and the iPad.
+The app has two emulators. The first runs only iPhone OS 2.1.1 for the iPod touch 2G, with Cydia, 8 GB and current certificates. Most of this file is about that one. The other is [the emulator](https://github.com/samhenrigold/qemu-ios) of [Light Touch](https://github.com/samhenrigold/LightTouchMac) by Sam Henri Gold. It runs everything else on the **iOS Versions** page: from the original iPhone and iPod touch with iPhone OS 1 to the iPhone 4, the iPod touch 4G and the iPad.
 
 **Get** downloads the firmware from Apple, checks it, and turns it into a device on the iPhone itself, with Light Touch's converter. Where Apple does not offer a version, **Open** takes the file from you. Versions from 4.0 start once during that, to create the keys for their data, so they need JIT then. An iPhone runs all devices but the iPad, which needs an iPad. iOS lets each emulator start only once until the app is reopened.
 
@@ -50,7 +50,7 @@ The app has two emulators. The one on the **Boot** page runs the iPod touch 2G w
 | `engine/lighttouch/test` | Runs that same file on Linux |
 | `guest/make-catalog.py`, `guest/make-device-list.py` | Make the app's catalogs from Light Touch's |
 
-Versions marked **TRIED** were set up and started that way on Linux. Light Touch runs the others marked **NEW**, but nobody tried them with this app.
+Versions marked **TESTED** were set up and started that way on Linux. Light Touch runs the others marked **NEW**, but nobody tried them with this app.
 
 ## Cydia
 
@@ -70,12 +70,12 @@ Common firmware images have the DNS service turned off, so the app turns it back
 
 ## Build workflow
 
-The **Build IPA with iOS QEMU Runtime** workflow compiles the QEMU ARM runtime and its iOS dependencies, links them into the app, packages an unsigned IPA, and uploads the runtime archive as a build artifact.
+The **Build IPA with iOS QEMU Runtime** workflow compiles the QEMU ARM runtime and its iOS dependencies, links them into the app, packages an unsigned IPA, and uploads the runtime archive as a build artifact. **Take pictures of the app** builds the same pages for the simulator, with `test/ui` in place of the emulators, and takes pictures of them.
 
 ## Current limitations
 
-- Storage, secure connections, Cydia and everything on the Devices page have been tested with the headless Linux build, not on a device yet.
-- Cydia and the current certificates are only for the iPod on the Boot page.
+- Storage, secure connections, Cydia and the other iOS versions have been tested with the headless Linux build, not on a device yet.
+- Cydia and the current certificates are only for iPhone OS 2.1.1.
 - The iPhone 5 of Light Touch is not in the app, since it needs its graphics driver in the guest.
 - The NAND target is 8 GiB raw capacity; usable guest space is lower after firmware and reserved blocks.
 
