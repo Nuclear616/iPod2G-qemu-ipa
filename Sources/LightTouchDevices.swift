@@ -70,13 +70,12 @@ enum LightTouchDevices {
         entry.recipe?.options["skip_setup"] = true
 
         // The converter looks for these where the app of Light Touch has them, next to its helper program. There is
-        // no such program here, but it checks that the file exists.
+        // no such program here.
         let helper = work.appendingPathComponent("MacOS/LightTouchDevice")
         let resources = work.appendingPathComponent("Resources/Device", isDirectory: true)
         try manager.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
         try manager.createDirectory(at: resources, withIntermediateDirectories: true)
         try Data("Not a program\n".utf8).write(to: helper)
-        try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
         for name in ["bootrom_240_4", "bootrom_s5l8900"] {
             let bootrom = source.bootroms.appendingPathComponent(name)
             if manager.fileExists(atPath: bootrom.path) {

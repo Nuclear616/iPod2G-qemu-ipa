@@ -1,8 +1,18 @@
 /* Stands in for Sources/QEMURuntime.c and the engine, which only exist for real devices. */
 #include "QEMURuntime.h"
 
+#include <dispatch/dispatch.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+/* See Setup.swift. */
+void ui_test_setup(void *context);
+
+__attribute__((constructor)) static void begin(void) {
+    if (getenv("UI_TEST_SETUP")) {
+        dispatch_async_f(dispatch_get_main_queue(), NULL, ui_test_setup);
+    }
+}
 
 qemu_ios_jit_status qemu_ios_jit_check(void) {
     return getenv("UI_TEST_JIT") ? QEMU_IOS_JIT_READY : QEMU_IOS_JIT_NOT_ENABLED;

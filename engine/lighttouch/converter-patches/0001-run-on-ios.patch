@@ -162,6 +162,17 @@
 +        forgetCatalog()
 +    }
 +}
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/K48/K48Recipe.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/K48/K48Recipe.swift
+@@ -149,7 +149,7 @@
+         guard recipe.storage == "16g", recipe.dataSize == "partition" else {
+             throw FirmwareError(.unsupported, "\(c.e.id): storage \(recipe.storage), data_size \(recipe.dataSize)")
+         }
+-        guard let helper = c.o.helper, FileManager.default.isExecutableFile(atPath: helper.path) else {
++        guard let helper = c.o.helper, Preparer.canBoot(with: helper) else {
+             throw FirmwareError(
+                 .internal,
+                 "the seal boots need --helper (LightTouchDevice); got \(c.o.helper?.path ?? "none")"
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/K48NAND/K48NANDImage.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/K48NAND/K48NANDImage.swift
 @@ -153,7 +153,7 @@
@@ -173,6 +184,17 @@
                  var hole = fpunchhole_t(fp_flags: 0, reserved: 0, fp_offset: off_t(from), fp_length: off_t(to - from))
                  guard fcntl(fd, F_PUNCHHOLE, &hole) == 0 else { throw fail() }
                  punched += to - from
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/N42/N42Recipe.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/N42/N42Recipe.swift
+@@ -55,7 +55,7 @@
+         guard recipe.storage == "16g", recipe.boot ?? "kboot" == "kboot" else {
+             throw FirmwareError(.unsupported, "\(c.e.id): storage \(recipe.storage), boot \(recipe.boot ?? "none")")
+         }
+-        guard let helper = c.o.helper, FileManager.default.isExecutableFile(atPath: helper.path) else {
++        guard let helper = c.o.helper, Preparer.canBoot(with: helper) else {
+             throw FirmwareError(
+                 .internal,
+                 "the restore boot needs --helper (LightTouchDevice); got \(c.o.helper?.path ?? "none")"
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45Recipe.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45Recipe.swift
 @@ -369,6 +369,7 @@
@@ -225,6 +247,15 @@
              throw FirmwareError(
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72Recipe.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72Recipe.swift
+@@ -84,7 +84,7 @@
+         helper = c.o.helper
+         bootrom = Self.bootromPath(helper: helper)
+         if dataProtection {
+-            guard let helper, fm.isExecutableFile(atPath: helper.path) else {
++            guard let helper, Preparer.canBoot(with: helper) else {
+                 throw FirmwareError(
+                     .internal,
+                     "the keybag boot needs --helper (LightTouchDevice); got \(c.o.helper?.path ?? "none")"
 @@ -515,6 +515,17 @@
          }
          report["activation"] = try SystemEdits.activate(v, log: c.log)
@@ -288,7 +319,7 @@
  
      /// The board's recipe, by the entry's board and recipe name.
      @concurrent public static func create(_ o: Options, emit: @escaping @Sendable (PrepareEvent) -> Void) async throws {
-@@ -153,6 +152,25 @@
+@@ -153,6 +152,29 @@
          var seconds: Double
      }
  
@@ -310,11 +341,15 @@
 +    }
 +    /// Runs the preparation boots instead of the helper.
 +    nonisolated(unsafe) public static var inProcess: (@Sendable (InProcessBoot) throws -> InProcessResult)?
++    /// iOS never lets an app execute a file of its own, but in-process boots do not need the helper either.
++    static func canBoot(with helper: URL) -> Bool {
++        inProcess != nil || FileManager.default.isExecutableFile(atPath: helper.path)
++    }
 +
      static func esc(_ p: URL) -> String { p.path.replacingOccurrences(of: ",", with: ",,") }
  
      /// One `LightTouchDevice` oneshot boot of `argv` (which routes -serial to `serial`). `powerdown`: the guest is asked
-@@ -174,6 +192,29 @@
+@@ -174,6 +196,29 @@
          log: (String) -> Void,
          during: (@Sendable () throws -> Void)? = nil
      ) throws -> (OneShot, String) {
@@ -344,7 +379,7 @@
          var config: [String: Any] = [
              "boot": ["argv": argv, "environment": [String: String](), "machine": machine],
              "serialLog": serial.path, "timeout": timeout
-@@ -344,25 +385,20 @@
+@@ -344,25 +389,20 @@
          return out
      }
  
