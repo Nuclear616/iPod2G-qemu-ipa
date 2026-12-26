@@ -95,6 +95,62 @@
 +        throw FirmwareError(.internal, "\(argv[0]) cannot run here")
      }
  }
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/HFSPlus/HFSPlus.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/HFSPlus/HFSPlus.swift
+@@ -545,6 +545,8 @@
+ 
+     // MARK: - Edits
+ 
++    func forgetCatalog() { catalogCache = nil }
++
+     /// Sets uid/gid (and with `mode`, the permission bits; the file type is kept) on each path's catalog
+     /// record, in place. Without `mode` a record already at (uid, gid) is left alone, as build_nand.set_owner
+     /// does; returns the number of records changed. Throws before writing anything if a path is missing.
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/HFSPlus/HFSPlusReplace.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/HFSPlus/HFSPlusReplace.swift
+@@ -0,0 +1,42 @@
++import Foundation
++
++extension HFSPlusVolume {
++    /// Overwrites the content of the file at `path` where it is on the volume, on any HFS+ variant: neither a file
++    /// nor a block is added, so the new content has to fit in what the file has now. An HFS-compressed file becomes an
++    /// ordinary one in the blocks of its resource fork.
++    public func replaceContent(at path: String, with content: Data) throws {
++        var record = try record(at: path)
++        if record.isHardLink { record = try inode(record) }
++        guard record.kind == .file, let data = record.data, let resource = record.resource else {
++            throw FirmwareError(.internal, "\(path) is not a file")
++        }
++        let needed = (content.count + blockSize - 1) / blockSize
++        let blocks = { (fork: Fork) in fork.extents.reduce(0) { $0 + Int($1.count) } }
++        let isCompressed = record.ownerFlags & Self.compressed != 0
++        let source = isCompressed ? resource : data
++        guard blocks(source) >= needed else {
++            throw FirmwareError(.unsupported, "\(path) has \(blocks(source)) blocks, \(needed) are needed")
++        }
++        // HFSPlusForkData: the size, a clump size, the block count and up to eight extents.
++        var fork = [UInt8](repeating: 0, count: 80)
++        putBE32(&fork, 4, UInt32(content.count))
++        putBE32(&fork, 12, UInt32(blocks(source)))
++        for (i, extent) in source.extents.enumerated() {
++            putBE32(&fork, 16 + 8 * i, extent.start)
++            putBE32(&fork, 20 + 8 * i, extent.count)
++        }
++        let padding = [UInt8](repeating: 0, count: needed * blockSize - content.count)
++        try write(try Fork(fork, 0), fileID: record.cnid, offset: 0, bytes: [UInt8](content) + padding)
++
++        let tree = try btree(catalogFork, fileID: Self.catalogID)
++        let at = record.node * tree.nodeSize + record.bodyOffset
++        try write(catalogFork, fileID: Self.catalogID, offset: at + 88, bytes: fork)
++        if isCompressed {
++            try write(
++                catalogFork, fileID: Self.catalogID, offset: at + 168, bytes: [UInt8](repeating: 0, count: 80))
++            try write(
++                catalogFork, fileID: Self.catalogID, offset: at + 41, bytes: [record.ownerFlags & ~Self.compressed])
++        }
++        forgetCatalog()
++    }
++}
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72Recipe.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72Recipe.swift
 @@ -515,6 +515,17 @@
@@ -150,7 +206,17 @@
 +#endif
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/Recipe/Preparer.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/Recipe/Preparer.swift
-@@ -153,6 +153,25 @@
+@@ -96,8 +96,7 @@
+     static func ftlOpened(_ serial: String) -> Bool {
+         serial.replacingOccurrences(of: "\n", with: "").range(of: ftlOpen, options: .regularExpression) != nil
+     }
+-    static let keybagDone = "it_keybag: effaceable formatted, system keybag created",
+-        keybagHelper = "usr/local/bin/restored_external"
++    static let keybagDone = "it_keybag: effaceable formatted, system keybag created"
+ 
+     /// The board's recipe, by the entry's board and recipe name.
+     @concurrent public static func create(_ o: Options, emit: @escaping @Sendable (PrepareEvent) -> Void) async throws {
+@@ -153,6 +152,25 @@
          var seconds: Double
      }
  
@@ -176,7 +242,7 @@
      static func esc(_ p: URL) -> String { p.path.replacingOccurrences(of: ",", with: ",,") }
  
      /// One `LightTouchDevice` oneshot boot of `argv` (which routes -serial to `serial`). `powerdown`: the guest is asked
-@@ -174,6 +193,27 @@
+@@ -174,6 +192,27 @@
          log: (String) -> Void,
          during: (@Sendable () throws -> Void)? = nil
      ) throws -> (OneShot, String) {
@@ -204,6 +270,78 @@
          var config: [String: Any] = [
              "boot": ["argv": argv, "environment": [String: String](), "machine": machine],
              "serialLog": serial.path, "timeout": timeout
+@@ -344,25 +383,20 @@
+         return out
+     }
+ 
+-    /// ipad1_keybag.ramdisk_with_helper: a private copy of the restore ramdisk, 1 MiB larger, with `helper` as
+-    /// root's restored_external (mode 755), which the ramdisk's rc.boot runs first.
++    /// A private copy of the restore ramdisk with `helper` in the place of the program that its rc.boot runs, the first
++    /// of these which is there. Every restore ramdisk is case-insensitive HFS+, which HFSPlusWriter does not write, so
++    /// it replaces the content of that file.
+     nonisolated(nonsending) static func ramdiskWithHelper(_ src: URL, helper: URL, work: URL) async throws -> URL {
+-        let fm = FileManager.default
+         let rd = work.appendingPathComponent("keybag-ramdisk.dmg")
+-        try fm.copyItem(at: src, to: rd)
+-        // Through the kernel whatever the backend: every restore ramdisk is case-insensitive HFS+, which
+-        // HFSPlusWriter does not write.
+-        try await VolumeMount.grow(
+-            rd,
+-            toBytes: (VolumeMount.size(rd) + (1 << 20) + 4095) / 4096 * 4096,
+-            volumes: .kernel
+-        )
+-        let it = try Data(contentsOf: helper)
+-        try await VolumeMount.withVolume(rd, at: work.appendingPathComponent("mnt-keybag"), backend: .kernel) { v in
+-            try v.put(it, at: keybagHelper, mode: 0o755)
++        try FileManager.default.copyItem(at: src, to: rd)
++        chmod(rd.path, 0o644)
++        let volume = try HFSPlusVolume(rd, writable: true)
++        let programs = ["restored_external", "restored_update", "restored"].map { "usr/local/bin/" + $0 }
++        guard let program = programs.first(where: { (try? volume.record(at: $0)) != nil }) else {
++            throw FirmwareError(.unsupported, "\(src.lastPathComponent) has no restore program")
+         }
+-        try? fm.removeItem(at: work.appendingPathComponent("mnt-keybag"))
+-        _ = try HFSPlusVolume(rd, writable: true).setOwner([keybagHelper], uid: 0, gid: 0)
++        try volume.replaceContent(at: program, with: Data(contentsOf: helper))
++        _ = try volume.setOwner([program], uid: 0, gid: 0, mode: 0o755)
+         return rd
+     }
+ 
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/SandboxPatch/SandboxPatch.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/SandboxPatch/SandboxPatch.swift
+@@ -271,8 +271,10 @@
+     /// A kernel laid out by address (KBoot.build): its header on a page near the start, each segment at its vmaddr less
+     /// the kernel's base, so the file offsets its load commands name no longer hold.
+     init(loaded b: [UInt8]) throws {
+-        let header = stride(from: 0, to: min(b.count, 0x10000), by: 0x1000).first { at in
+-            at + 8 <= b.count && Array(b[at..<at + 4]) == [0xCE, 0xFA, 0xED, 0xFE] && b[at + 4] == 12
++        let magic: [UInt8] = [0xCE, 0xFA, 0xED, 0xFE]
++        let header = stride(from: 0, to: min(b.count, 0x10000), by: 0x1000).first { (at: Int) -> Bool in
++            guard at + 8 <= b.count else { return false }
++            return Array(b[at..<at + 4]) == magic && b[at + 4] == 12
+         }
+         guard let header,
+             let load = try? parsing(
+@@ -281,7 +283,7 @@
+                     try s.seek(toAbsoluteOffset: header)
+                     return try MachO.load(&s)
+                 }),
+-            let lowest = load.segments.filter({ $0.vmsize > 0 && $0.vmaddr > 0 }).map(\.vmaddr).min()
++            let lowest = load.segments.filter({ $0.vmsize > 0 && $0.vmaddr > 0 }).map({ $0.vmaddr }).min()
+         else { throw SandboxPatch.Error.notMachO }
+         let base = lowest & 0xF000_0000
+         bytes = b
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/VFDecrypt/VFDecrypt.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/VFDecrypt/VFDecrypt.swift
+@@ -100,7 +100,7 @@
+                 return Array(Data(mac.finalize()).prefix(16))
+             }
+             var pt = try AESCBC.crypt(Data(ct[0..<r]), iv: Data(ivs[0]), key: aesKey)
+-            pt.withUnsafeMutableBytes { p in
++            pt.withUnsafeMutableBytes { (p: UnsafeMutableRawBufferPointer) in
+                 for i in 1..<max(chunks, 1) {
+                     for j in 0..<16 { p[i * bs + j] ^= ct[i * bs - 16 + j] ^ ivs[i][j] }
+                 }
 --- a/Packages/FirmwareKit/Sources/FirmwareSchema/NoProcess.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareSchema/NoProcess.swift
 @@ -0,0 +1,20 @@
