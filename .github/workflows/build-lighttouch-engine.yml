@@ -78,7 +78,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: upstream-utm/scripts/sysroot-iOS-arm64
-          key: ios-sysroot-${{ runner.os }}-${{ hashFiles('.github/scripts/build-ios-sysroot.sh', 'upstream-utm/scripts/build_dependencies.sh') }}
+          key: ios-sysroot-${{ runner.os }}-${{ github.event.repository.name }}-${{ hashFiles('.github/scripts/build-ios-sysroot.sh', 'upstream-utm/scripts/build_dependencies.sh') }}
 
       - name: Build the engine
         if: steps.engine.outputs.cache-hit != 'true'

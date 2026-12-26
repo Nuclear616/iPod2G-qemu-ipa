@@ -47,8 +47,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/DerivedData
-          key: ui-release-${{ github.run_id }}
-          restore-keys: ui-release-
+          key: ui-release-${{ github.event.repository.name }}-${{ github.run_id }}
+          restore-keys: ui-release-${{ github.event.repository.name }}-
 
       - name: Build for the simulator
         shell: bash
