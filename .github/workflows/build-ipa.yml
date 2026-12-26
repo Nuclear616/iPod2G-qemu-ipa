@@ -6,12 +6,12 @@ on:
     paths:
       - "Sources/**"
       - "engine/**"
-      - "!engine/lighttouch/**"
+      - "!engine/lighttouch/test/**"
       - "guest/**"
       - "project.yml"
       - ".github/scripts/build-ios-*.sh"
       - ".github/workflows/build-ipa.yml"
-      - ".github/workflows/build-qemu-ios-core.yml"
+      - ".github/workflows/build-lighttouch-engine.yml"
   workflow_dispatch:
 
 # Keep only one iOS QEMU runtime workflow active per branch; newer runs cancel older runs.
@@ -23,7 +23,11 @@ permissions:
   contents: read
 
 jobs:
+  lighttouch:
+    uses: ./.github/workflows/build-lighttouch-engine.yml
+
   build:
+    needs: lighttouch
     runs-on: macos-15
     timeout-minutes: 180
     steps:
@@ -41,6 +45,29 @@ jobs:
           ref: 328815631bd1f5ed388c2dc3393ab030fa8725ac
           path: upstream-qemu-ios
           submodules: false
+
+      - name: Checkout the app of LightTouch
+        uses: actions/checkout@v4
+        with:
+          repository: samhenrigold/lighttouchmac
+          ref: d3d53f39ebc7f15261319d8e7efac6bb5c189a50
+          path: upstream-lighttouchmac
+          sparse-checkout: |
+            Packages
+            LightTouchMac/Resources
+          submodules: false
+
+      - name: Download the LightTouch engine
+        uses: actions/download-artifact@v4
+        with:
+          name: lighttouch-engine
+          path: build
+
+      - name: Download the LightTouch guest tools
+        uses: actions/download-artifact@v4
+        with:
+          name: lighttouch-guest-tools
+          path: build/lighttouch-guest-tools
 
       - name: Checkout UTM iOS dependency build helpers
         uses: actions/checkout@v4
@@ -99,6 +126,11 @@ jobs:
           python guest/make-archive.py guest/services build/guest/services-2.tar
           python guest/make-cydia.py build/cydia-packages build/guest/cydia-3.tar build/guest/cydia-repair-1.tar
           cp "$(python -c 'import certifi; print(certifi.where())')" build/guest/cacert.pem
+          python guest/make-catalog.py upstream-lighttouchmac/LightTouchMac/Resources/firmware-catalog.json build/guest/firmware-catalog.json
+          python guest/make-tools.py build/guest/guest-tools.json build/lighttouch-guest-tools/it_keybag*
+          cp build/lighttouch/COPYING.LightTouchEngine build/guest/
+          chmod 755 build/lighttouch/LightTouchEngine.framework/LightTouchEngine
+          bash engine/lighttouch/prepare-converter.sh upstream-lighttouchmac
 
       # project.yml takes the engine's link flags from the xcconfig file that
       # engine/collect-runtime.py writes.
@@ -109,14 +141,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          xcodebuild \
+          # LightTouch's packages need Swift 6.2 or later.
+          DEVELOPER_DIR="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)/Contents/Developer"
+          export DEVELOPER_DIR
+          xcodebuild -version
+          if ! xcodebuild \
             -project iPod2GQEMU.xcodeproj \
             -scheme iPod2GQEMU \
             -configuration Release \
             -sdk iphoneos \
             -derivedDataPath build/DerivedData \
+            -skipMacroValidation \
+            -skipPackagePluginValidation \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            build > build/app-build.log 2>&1; then
+            grep -E "(error|ld|Undefined symbols)[: ]" build/app-build.log | sort -u | head -n 80
+            tail -n 40 build/app-build.log
+            exit 1
+          fi
+          grep -E "Sources/[A-Za-z0-9]+\.swift:.*warning:" build/app-build.log | sort -u | head -n 30 || true
 
       - name: Check that the engine is in the app
         shell: bash
@@ -132,7 +175,11 @@ jobs:
           test -s "$(dirname "$APP")/services-2.tar"
           test -s "$(dirname "$APP")/cydia-3.tar"
           test -s "$(dirname "$APP")/cydia-repair-1.tar"
-          test -s "$(dirname "$APP")/cacert.pem"
+          for file in cacert.pem firmware-catalog.json guest-tools.json SupportedDevices.json \
+            Frameworks/LightTouchEngine.framework/LightTouchEngine Frameworks/LightTouchEngine.framework/Info.plist; do
+            test -s "$(dirname "$APP")/$file" || { echo "missing $file" >&2; exit 1; }
+          done
+          du -sh "$(dirname "$APP")"
           for key in CFBundleVersion CFBundleShortVersionString UIFileSharingEnabled UILaunchScreen; do
             plutil -extract "$key" xml1 -o - "$(dirname "$APP")/Info.plist" > /dev/null || { echo "missing $key" >&2; exit 1; }
           done

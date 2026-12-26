@@ -9,9 +9,10 @@ struct FirmwareFile {
     let name: String
     let size: Int64
     let sha256: String
+    var release = "n72ap_v1"
 
     var url: URL {
-        URL(string: "https://github.com/devos50/qemu-ios/releases/download/n72ap_v1/\(name)")!
+        URL(string: "https://github.com/devos50/qemu-ios/releases/download/\(release)/\(name)")!
     }
 
     static let all = [
@@ -21,6 +22,14 @@ struct FirmwareFile {
                      sha256: "c2284d53fd45ef430415921cf7017aef03e2352dcd2490cd52799204c252868f"),
         FirmwareFile(kind: .nand, name: "nand_n72ap.zip", size: 259_137_615,
                      sha256: "2dd19b16f8a90e0a333f7ea28311ab4cd64b4f2a122f451ed69ef04e8d441412")
+    ]
+
+    /// For the devices of Light Touch's engine
+    static let bootROMs = [
+        all[0],
+        FirmwareFile(kind: .bootrom, name: "bootrom_s5l8900", size: 65_536,
+                     sha256: "220027d6f8ea24603f8c5ad5e920ab553d85a9cd809d79c7e6f6f0eefdc2bc95",
+                     release: "n45ap_v1")
     ]
 
     /// The NAND archive has many small files, each of which takes up two blocks.

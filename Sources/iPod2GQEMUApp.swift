@@ -5,11 +5,13 @@ import UniformTypeIdentifiers
 @main
 struct iPod2GQEMUApp: App {
     @StateObject private var fileStore = QEMUFileStore()
+    @StateObject private var library = DeviceLibrary()
 
     var body: some Scene {
         WindowGroup {
             ClassicRootView()
                 .environmentObject(fileStore)
+                .environmentObject(library)
                 .preferredColorScheme(.dark)
         }
     }
@@ -20,10 +22,12 @@ final class QEMUFileStore: ObservableObject {
     @Published var status = "Engine not connected"
     @Published var importProgress: Double? = nil
     @Published private(set) var availableStorage = "Checking…"
-    @Published private(set) var isRunning = false
+    /// The one that runs, if any
+    @Published private(set) var engine: GuestEngine?
+    var isRunning: Bool { engine != nil }
     @Published private(set) var isPaused = false
     /// QEMU can only be initialized once per process.
-    @Published private(set) var needsRelaunch = false
+    @Published var needsRelaunch = false
     @Published private(set) var jitStatus = QEMU_IOS_JIT_NOT_ENABLED
     @Published private(set) var isDownloading = false
     /// Whether to put Cydia on the iPod the next time that it starts.
@@ -162,8 +166,13 @@ final class QEMUFileStore: ObservableObject {
             return
         }
         status = "The iPod is starting."
+        show(BuiltInEngine())
+    }
+
+    /// Shows the screen of an engine that has been started.
+    func show(_ engine: GuestEngine) {
         isPaused = false
-        isRunning = true
+        self.engine = engine
         // Keep the host from dimming the screen while the guest is in use.
         UIApplication.shared.isIdleTimerDisabled = true
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -173,13 +182,13 @@ final class QEMUFileStore: ObservableObject {
 
     /// The machine can also stop by itself, for example if the guest powers off.
     private func checkEngineState() {
-        guard qemu_ios_state() == QEMU_IOS_STATE_FINISHED else { return }
+        guard let engine, engine.state == QEMU_IOS_STATE_FINISHED else { return }
         stateTimer?.invalidate()
         stateTimer = nil
         UIApplication.shared.isIdleTimerDisabled = false
-        isRunning = false
+        self.engine = nil
         needsRelaunch = true
-        status = "The iPod has stopped. Close and reopen the app to boot it again."
+        status = "The device has stopped. Close and reopen the app to start one again."
     }
 
     /// Forgets everything that the guest has saved since its NAND was imported.
@@ -198,21 +207,20 @@ final class QEMUFileStore: ObservableObject {
     }
 
     func setPaused(_ paused: Bool) {
-        guard isRunning else { return }
+        guard let engine else { return }
         isPaused = paused
-        qemu_ios_set_paused(paused)
+        engine.setPaused(paused)
     }
 
     /// iOS suspends the app in the background. Stop the guest's clock as well,
     /// or it would see time jump and run into its watchdogs on return.
     func setInBackground(_ inBackground: Bool) {
-        guard isRunning else { return }
-        qemu_ios_set_paused(inBackground || isPaused)
+        engine?.setPaused(inBackground || isPaused)
     }
 
     func stopBoot() {
-        status = "Stopping the iPod…"
-        qemu_ios_request_stop()
+        status = "Stopping the device…"
+        engine?.requestStop()
     }
 
     /// Finds the images by name. NAND is recognised by its layout, a folder with
@@ -510,8 +518,8 @@ struct ClassicRootView: View {
 
     var body: some View {
         Group {
-            if fileStore.isRunning {
-                EmulatorScreen()
+            if let engine = fileStore.engine {
+                EmulatorScreen(engine: engine)
             } else {
                 pages
             }
@@ -895,7 +903,7 @@ struct QEMUSettingsPage: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
-                pageHeader("Settings", subtitle: "EMULATED DEVICE")
+                pageHeader("Settings", subtitle: "FOR THE IPOD ON THE BOOT PAGE")
                 VStack(alignment: .leading, spacing: 13) {
                     panelTitle("DEVICE", icon: "iphone")
                     settingsRow("Model", value: "iPod touch 2G (N72AP)")
@@ -927,6 +935,15 @@ struct QEMUSettingsPage: View {
                         .font(.system(size: 13, weight: .bold))
                         .buttonStyle(.bordered)
                         .disabled(!hasNAND || fileStore.isRunning)
+                }.padding(16).background(ClassicPanel())
+
+                VStack(alignment: .leading, spacing: 13) {
+                    panelTitle("CREDITS", icon: "heart.fill")
+                    settingsRow("Boot page", value: "QEMU for iPod by Martijn de Vos")
+                    settingsRow("Devices page", value: "Light Touch by Sam Henri Gold")
+                    settingsRow("JIT", value: "StikDebug")
+                    Text("Both emulators are versions of QEMU, under the GNU General Public License. The source of this app is on GitHub, in Nuclear616/iPod2G-qemu-ipa.")
+                        .font(.system(size: 10)).foregroundStyle(.white.opacity(0.45))
                 }.padding(16).background(ClassicPanel())
             }.padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 24)
         }

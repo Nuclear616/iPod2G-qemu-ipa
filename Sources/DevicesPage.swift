@@ -2,7 +2,7 @@ import SwiftUI
 
 /// A device in SupportedDevices.json, which guest/make-device-list.py makes from Light Touch's catalog.
 struct SupportedDevice: Decodable, Identifiable {
-    struct Version: Decodable, Identifiable {
+    struct Version: Decodable {
         enum Status: String, Decodable {
             /// Light Touch's emulator runs it.
             case runs
@@ -12,12 +12,27 @@ struct SupportedDevice: Decodable, Identifiable {
             case planned
         }
 
+        /// How the app gets the firmware file
+        enum Setup: String, Decodable {
+            /// Apple offers it for download.
+            case download
+            /// Apple does not, so the user needs to have it.
+            case file
+        }
+
         let version: String
         let build: String
         let status: Status
         let prerelease: String?
+        /// The name of the device with this version in the catalog. Without one, the app cannot set it up.
+        let id: String?
+        let setup: Setup?
+        /// Of the firmware file
+        let size: Int64?
+        /// Whether it was tried with this app's engine
+        let tried: Bool?
 
-        var id: String { build + (prerelease ?? "") }
+        var listID: String { build + (prerelease ?? "") }
 
         /// Apple changed the name with version 4.
         var name: String {
@@ -38,28 +53,42 @@ struct SupportedDevice: Decodable, Identifiable {
         return (try? JSONDecoder().decode([SupportedDevice].self, from: data)) ?? []
     }()
 
-    /// Whether the engine in this app can start it.
-    func isReady(_ version: Version) -> Bool {
+    /// Whether it is the one on the first page, which runs in the other engine.
+    func isBuiltIn(_ version: Version) -> Bool {
         board == "n72ap" && version.build == "5F138"
     }
 }
 
-/// All devices and versions, and which of them this app can start.
+/// All devices and versions, to set them up and to start them.
 struct DevicesPage: View {
+    @EnvironmentObject private var fileStore: QEMUFileStore
+    @EnvironmentObject private var library: DeviceLibrary
     @State private var expanded: Set<String> = ["n72ap"]
     @State private var showsAll = false
+    /// The version that the user is choosing the firmware file for
+    @State private var choosing: SupportedDevice.Version?
+    @State private var isChoosing = false
+    @State private var deleting: SupportedDevice.Version?
+    @State private var isDeleting = false
 
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
                 pageHeader("Devices", subtitle: "MODELS AND IOS VERSIONS")
                 VStack(alignment: .leading, spacing: 11) {
-                    panelTitle("WHAT RUNS", icon: "checklist")
-                    legend(.ready, "Starts in this app now.")
-                    legend(.soon, "Runs in Light Touch’s emulator, which this app is moving to.")
+                    panelTitle("HOW IT WORKS", icon: "checklist")
+                    Text("“Get” downloads the firmware from Apple and turns it into a device, which takes a few minutes. Keep the app open. For “Open”, Apple does not offer the firmware, so you need to have the file.")
+                        .font(.system(size: 11)).foregroundStyle(.white.opacity(0.65))
+                        .fixedSize(horizontal: false, vertical: true)
+                    legend(.tried, "Started in tests of this app’s emulator.")
+                    legend(.new, "Runs in Light Touch, but was not tried here.")
                     if showsAll {
-                        legend(.untested, "Listed by Light Touch, but not tried.")
+                        legend(.untested, "Listed by Light Touch, but nobody tried it.")
                         legend(.planned, "Does not run in Light Touch yet either.")
+                    }
+                    if !fileStore.jitAvailable {
+                        Label(fileStore.jitDescription, systemImage: "bolt.slash.circle")
+                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(.orange)
                     }
                     Toggle(isOn: $showsAll) {
                         Text("Show betas and untested versions")
@@ -71,19 +100,28 @@ struct DevicesPage: View {
                     panel(for: device)
                 }
 
-                Text("Device list from Light Touch by Sam Henri Gold")
+                Text("Devices, emulator and setup by Light Touch, from Sam Henri Gold")
                     .font(.system(size: 10)).foregroundStyle(Color(red: 0.30, green: 0.24, blue: 0.17).opacity(0.72))
             }.padding(.horizontal, 18).padding(.top, 12).padding(.bottom, 24)
+        }
+        .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.data]) { result in
+            if let choosing, case let .success(file) = result {
+                library.setUp(choosing, from: file, store: fileStore)
+            }
+        }
+        .confirmationDialog("Delete \(deleting?.name ?? "the device")?", isPresented: $isDeleting, titleVisibility: .visible) {
+            Button("Delete", role: .destructive) { if let id = deleting?.id { library.delete(id) } }
+            Button("Only erase what it saved", role: .destructive) { if let id = deleting?.id { library.erase(id) } }
         }
     }
 
     private enum Badge {
-        case ready, soon, untested, planned
+        case tried, new, untested, planned
 
         var title: String {
             switch self {
-            case .ready: "READY"
-            case .soon: "COMING"
+            case .tried: "TRIED"
+            case .new: "NEW"
             case .untested: "UNTESTED"
             case .planned: "PLANNED"
             }
@@ -91,24 +129,27 @@ struct DevicesPage: View {
 
         var color: Color {
             switch self {
-            case .ready: .green
-            case .soon: .orange
+            case .tried: .green
+            case .new: .orange
             case .untested, .planned: .white.opacity(0.45)
             }
         }
     }
 
     private func badge(for version: SupportedDevice.Version, of device: SupportedDevice) -> Badge {
-        if device.isReady(version) { return .ready }
+        if version.tried == true || device.isBuiltIn(version) { return .tried }
         switch version.status {
-        case .runs: return .soon
+        case .runs: return .new
         case .untested: return .untested
         case .planned: return .planned
         }
     }
 
     private func versions(of device: SupportedDevice) -> [SupportedDevice.Version] {
-        showsAll ? device.versions : device.versions.filter { $0.status == .runs && $0.prerelease == nil }
+        device.versions.filter { version in
+            showsAll || (version.status == .runs && version.prerelease == nil)
+                || version.id.map(library.installed.contains) ?? false
+        }
     }
 
     private func panel(for device: SupportedDevice) -> some View {
@@ -139,20 +180,84 @@ struct DevicesPage: View {
             .accessibilityHint(isExpanded ? "Hides the versions" : "Shows the versions")
 
             if isExpanded {
-                LazyVStack(spacing: 9) {
-                    ForEach(versions) { version in
-                        HStack {
-                            Text(version.name).font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                            Text(version.build).font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.4))
-                            Spacer()
-                            label(badge(for: version, of: device))
-                        }
-                        .accessibilityElement(children: .combine)
+                LazyVStack(spacing: 12) {
+                    ForEach(versions, id: \.listID) { version in
+                        row(for: version, of: device)
                     }
                 }
             }
         }.padding(16).background(ClassicPanel())
+    }
+
+    private func row(for version: SupportedDevice.Version, of device: SupportedDevice) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(version.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                    HStack(spacing: 6) {
+                        label(badge(for: version, of: device))
+                        Text(details(of: version)).font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.4))
+                    }
+                }
+                Spacer()
+                action(for: version, of: device)
+            }
+            if let job = library.job, job.id == version.id {
+                HStack(spacing: 10) {
+                    ProgressView(value: job.fraction).tint(.orange)
+                    Text("\(Int(job.fraction * 100))%").font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+                Text(job.step).font(.system(size: 10)).foregroundStyle(.white.opacity(0.6))
+            } else if let message = library.message, message.id == version.id {
+                Text(message.text).font(.system(size: 11)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func action(for version: SupportedDevice.Version, of device: SupportedDevice) -> some View {
+        if let id = version.id, let setup = version.setup {
+            if library.job?.id == id {
+                button("Cancel", color: .gray) { library.cancel() }
+            } else if library.installed.contains(id) {
+                Button { deleting = version; isDeleting = true } label: {
+                    Image(systemName: "trash").font(.system(size: 14)).foregroundStyle(.white.opacity(0.6))
+                        .frame(width: 32, height: 32).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityLabel("Delete or erase \(version.name)")
+                .disabled(library.job != nil)
+                button("Start", color: .green) { library.start(id, board: device.board, store: fileStore) }
+                    .disabled(library.job != nil)
+            } else {
+                button(setup == .download ? "Get" : "Open", color: .blue) {
+                    if setup == .download {
+                        library.setUp(version, from: nil, store: fileStore)
+                    } else {
+                        choosing = version
+                        isChoosing = true
+                    }
+                }
+                .disabled(library.job != nil)
+            }
+        } else if device.isBuiltIn(version) {
+            Text("On the Boot page").font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
+        } else if version.status != .planned {
+            Text("Not in this app yet").font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
+        }
+    }
+
+    private func button(_ title: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(.system(size: 12, weight: .bold))
+            .buttonStyle(.borderedProminent).controlSize(.small).tint(color)
+    }
+
+    private func details(of version: SupportedDevice.Version) -> String {
+        guard let size = version.size else { return version.build }
+        return "\(version.build) · \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))"
     }
 
     private func summary(of versions: [SupportedDevice.Version]) -> String {

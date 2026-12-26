@@ -4,11 +4,12 @@
 Usage: make-device-list.py <firmware-catalog.json> <output.json>
 
 The catalog is LightTouchMac/Resources/firmware-catalog.json in
-https://github.com/samhenrigold/LightTouchMac. The app only shows this list, so it has
-none of the addresses and keys.
+https://github.com/samhenrigold/LightTouchMac. The app shows this list. What it needs to set
+a device up comes from make-catalog.py.
 """
 import json
 import sys
+from urllib.parse import urlsplit
 
 NAMES = {
     "m68ap": "iPhone",
@@ -23,6 +24,20 @@ NAMES = {
 }
 # What Light Touch says about a version, and what the app calls it
 STATUS = {"available": "runs", "experimental": "runs", "untested": "untested", "coming_soon": "planned"}
+# These were set up and started with this app's files, see engine/lighttouch/test
+TRIED = {"n72ap-5H11a", "n18ap-7E18", "n88ap-7E18"}
+
+
+def setup(entry):
+    """How the app gets the firmware, or None if it cannot set this version up."""
+    source = entry["source"]
+    # The iPhone 5 needs programs in the guest that this app does not have. The other engine has the iPod's 2.1.1.
+    if source["kind"] != "ipsw" or STATUS[entry["status"]] == "planned" or entry["board"] == "n42ap" \
+            or entry["id"] == "n72ap-5F138":
+        return None
+    # Only Apple itself may offer it for download. For others, the app asks for the file.
+    host = urlsplit(source["url"]).hostname
+    return "download" if host.endswith(".apple.com") else "file"
 
 
 def order(entry):
@@ -43,6 +58,10 @@ def main(catalog_path, output_path):
             if "prerelease" in entry:
                 number = entry.get("prerelease_number")
                 version["prerelease"] = entry["prerelease"] + (f" {number}" if number else "")
+            if setup(entry):
+                version |= {"id": entry["id"], "setup": setup(entry), "size": entry["source"]["bytes"]}
+            if entry["id"] in TRIED:
+                version["tried"] = True
             versions.append(version)
         devices.append({"board": board, "name": name, "versions": versions})
     with open(output_path, "w") as file:

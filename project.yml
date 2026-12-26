@@ -3,6 +3,12 @@ options:
   bundleIdPrefix: com.nuclear616
   deploymentTarget:
     iOS: "17.0"
+# From .github/workflows/build-ipa.yml, with engine/lighttouch/prepare-converter.sh applied
+packages:
+  FirmwareKit:
+    path: upstream-lighttouchmac/Packages/FirmwareKit
+  HostRuntime:
+    path: upstream-lighttouchmac/Packages/HostRuntime
 targets:
   iPod2GQEMU:
     type: application
@@ -12,6 +18,14 @@ targets:
       # Made by .github/workflows/build-ipa.yml
       - path: build/guest
         buildPhase: resources
+    dependencies:
+      - package: FirmwareKit
+      - package: HostRuntime
+      # The app loads it only when it needs it, see Sources/LightTouchEngine.c.
+      - framework: build/lighttouch/LightTouchEngine.framework
+        embed: true
+        link: false
+        codeSign: false
     # Adds to the generated one what has no build setting that works.
     info:
       path: build/Info.plist
@@ -21,6 +35,8 @@ targets:
         UIFileSharingEnabled: true
         # Without this, iOS shows the app in the size of an old iPhone.
         UILaunchScreen: {}
+        # The app draws its own controls, which do not go with the look of iOS 26.
+        UIDesignRequiresCompatibility: true
     # Written by .github/scripts/build-ios-qemu-runtime.sh, which has to run
     # before xcodegen. It holds the link flags for the QEMU engine.
     configFiles:
@@ -31,8 +47,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.nuclear616.ipod2gqemu
         PRODUCT_NAME: iPod2GQEMU
         SWIFT_VERSION: "5.9"
-        MARKETING_VERSION: "0.5"
-        CURRENT_PROJECT_VERSION: "5"
+        MARKETING_VERSION: "0.6"
+        CURRENT_PROJECT_VERSION: "6"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/QEMURuntime.h
         TARGETED_DEVICE_FAMILY: "1,2"
         INFOPLIST_KEY_CFBundleDisplayName: iPod QEMU

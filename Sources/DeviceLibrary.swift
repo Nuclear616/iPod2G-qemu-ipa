@@ -1,0 +1,360 @@
+import CryptoKit
+import FirmwareKit
+import Foundation
+import HostRuntime
+import UIKit
+
+/// The devices that run in Light Touch's engine: gets their firmware, sets them up, and starts them.
+@MainActor
+final class DeviceLibrary: ObservableObject {
+    struct Job {
+        let id: String
+        var step: String
+        var fraction: Double
+    }
+
+    /// The ones that are set up
+    @Published private(set) var installed: Set<String> = []
+    @Published private(set) var job: Job?
+    /// How the last thing that was done to a device ended
+    @Published private(set) var message: (id: String, text: String)?
+    private var task: Task<Void, Never>?
+
+    init() { reload() }
+
+    // MARK: Files
+
+    /// Has a folder for each device. In that, base has what setting it up made, and changes what the device saved.
+    nonisolated private static var folder: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Devices", isDirectory: true)
+    }
+
+    nonisolated private static func folder(of id: String) -> URL {
+        folder.appendingPathComponent(id, isDirectory: true)
+    }
+
+    /// Hidden, and on the same volume as the devices. What is in there is worthless once nothing uses it.
+    nonisolated private static var workFolder: URL { folder.appendingPathComponent(".work", isDirectory: true) }
+
+    nonisolated private static var bootROMFolder: URL { folder.appendingPathComponent("BootROMs", isDirectory: true) }
+
+    nonisolated private static func hasDevice(_ id: String) -> Bool {
+        FileManager.default.fileExists(atPath: folder(of: id).appendingPathComponent("base/device.lock.json").path)
+    }
+
+    private func reload() {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: Self.folder.path)) ?? []
+        installed = Set(names.filter { Self.hasDevice($0) })
+    }
+
+    // MARK: Setting up
+
+    /// Downloads the firmware of a device, or takes it from a file, and sets the device up.
+    func setUp(_ version: SupportedDevice.Version, from file: URL?, store: QEMUFileStore) {
+        guard task == nil, let id = version.id else { return }
+        store.refreshJITStatus()
+        do {
+            guard let catalog = Bundle.main.url(forResource: "firmware-catalog", withExtension: "json"),
+                  let tools = Bundle.main.url(forResource: "guest-tools", withExtension: "json") else {
+                throw LightTouchDevices.Failure("This build of the app is incomplete. Install it again.")
+            }
+            let entry = try LightTouchDevices.entry(id, in: catalog)
+            // Say so before a download of several hundred megabytes, not after it.
+            if LightTouchDevices.startsDuringSetup(entry) {
+                guard !store.needsRelaunch else {
+                    throw LightTouchDevices.Failure("Close and reopen the app first. It has already run a device.")
+                }
+                guard store.jitAvailable else {
+                    throw LightTouchDevices.Failure("\(version.name) starts once while it is set up, so enable JIT first.")
+                }
+            }
+            try Self.useMachines()
+            message = nil
+            job = Job(id: id, step: "Starting", fraction: 0)
+            UIApplication.shared.isIdleTimerDisabled = true
+            task = Task { [weak self] in
+                let result = await Self.run { report in
+                    try await Self.setUp(entry, catalog: catalog, tools: tools, from: file, report: report)
+                } report: { step, fraction in
+                    Task { @MainActor in self?.report(id, step, fraction) }
+                }
+                self?.finished(id, result, entry: entry, store: store)
+            }
+        } catch {
+            message = (id, error.localizedDescription)
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+    }
+
+    private func report(_ id: String, _ step: String, _ fraction: Double) {
+        // These arrive in no particular order.
+        guard let job, job.id == id, fraction >= job.fraction else { return }
+        self.job = Job(id: id, step: step, fraction: fraction)
+    }
+
+    private func finished(_ id: String, _ result: Result<Void, Error>, entry: FirmwareEntry, store: QEMUFileStore) {
+        task = nil
+        job = nil
+        UIApplication.shared.isIdleTimerDisabled = false
+        let hasRun = lighttouch_state() != Int32(QEMU_IOS_STATE_IDLE.rawValue)
+        if hasRun { store.needsRelaunch = true }
+        reload()
+        switch result {
+        case .success:
+            message = (id, hasRun ? "Ready. Close and reopen the app, then start it." : "Ready to start.")
+        case let .failure(error):
+            if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                message = nil
+            } else {
+                message = (id, Self.describe(error))
+            }
+        }
+    }
+
+    nonisolated private static func describe(_ error: Error) -> String {
+        if case let .error(_, message, _) = Preparer.errorEvent(error) { return message }
+        return error.localizedDescription
+    }
+
+    nonisolated private static func run(
+        _ body: @escaping @Sendable (@escaping @Sendable (String, Double) -> Void) async throws -> Void,
+        report: @escaping @Sendable (String, Double) -> Void
+    ) async -> Result<Void, Error> {
+        do {
+            try await body(report)
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    nonisolated private static func setUp(
+        _ entry: FirmwareEntry, catalog: URL, tools: URL, from file: URL?,
+        report: @escaping @Sendable (String, Double) -> Void
+    ) async throws {
+        let manager = FileManager.default
+        try? manager.removeItem(at: workFolder)
+        try manager.createDirectory(at: workFolder, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: workFolder) }
+        try excludeFromBackup(folder)
+        try checkFreeSpace(for: entry, downloads: file == nil)
+
+        // The download takes about as long as the rest.
+        let share = 0.5
+        let firmware = try await firmware(entry, from: file) { report($0, $1 * share) }
+        var sibling: URL?
+        if let id = LightTouchDevices.siblingID(of: entry) {
+            sibling = try await Self.firmware(LightTouchDevices.entry(id, in: catalog), from: nil) { step, _ in
+                report("\(step) (second file)", share)
+            }
+        }
+        try await getBootROM(for: entry)
+        try unpackTools(tools)
+
+        let destination = folder(of: entry.id)
+        try? manager.removeItem(at: destination)
+        try manager.createDirectory(at: destination, withIntermediateDirectories: true)
+        do {
+            let converter = workFolder.appendingPathComponent("converter", isDirectory: true)
+            try manager.createDirectory(at: converter, withIntermediateDirectories: true)
+            try await LightTouchDevices.setUp(
+                .init(catalog: catalog, id: entry.id, ipsw: firmware, sibling: sibling, bootroms: bootROMFolder,
+                      guestTools: toolsFolder),
+                at: destination.appendingPathComponent("base", isDirectory: true), work: converter,
+                progress: { report($0, share + (1 - share) * $1) }, boot: { try boot($0, serial: $1, stop: $2, timeout: $3) })
+        } catch {
+            try? manager.removeItem(at: destination)
+            throw error
+        }
+    }
+
+    nonisolated private static func excludeFromBackup(_ folder: URL) throws {
+        var folder = folder
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try folder.setResourceValues(values)
+    }
+
+    nonisolated private static func checkFreeSpace(for entry: FirmwareEntry, downloads: Bool) throws {
+        let needed = (entry.estimates?.peakBytes ?? 0) + (downloads ? entry.source.bytes ?? 0 : 0)
+        let free = try folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage ?? .max
+        guard free >= needed else {
+            let sizes = [needed, free].map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) }
+            throw LightTouchDevices.Failure("Setting this up needs \(sizes[0]), and only \(sizes[1]) are free.")
+        }
+    }
+
+    /// Returns the checked firmware file, which is in the work folder.
+    nonisolated private static func firmware(
+        _ entry: FirmwareEntry, from file: URL?, progress: @escaping @Sendable (String, Double) -> Void
+    ) async throws -> URL {
+        let copy = workFolder.appendingPathComponent("\(entry.id).ipsw")
+        if let file {
+            progress("Copying the firmware", 0)
+            let hasAccess = file.startAccessingSecurityScopedResource()
+            defer { if hasAccess { file.stopAccessingSecurityScopedResource() } }
+            try FileManager.default.copyItem(at: file, to: copy)
+        } else {
+            guard let url = entry.source.url else { throw LightTouchDevices.Failure("Nobody offers this firmware.") }
+            let size = max(entry.source.bytes ?? 0, 1)
+            try await FileDownload.run(url, to: copy) {
+                progress("Downloading the firmware", 0.95 * min(1, Double($0) / Double(size)))
+            }
+        }
+        progress("Checking the firmware", 0.95)
+        guard let expected = entry.source.sha1, try sha1(of: copy) == expected.lowercased() else {
+            throw LightTouchDevices.Failure(
+                file == nil ? "The firmware did not arrive intact. Try again."
+                    : "This is not the firmware file of version \(entry.version) (\(entry.build)) for this device.")
+        }
+        try Task.checkCancellation()
+        return copy
+    }
+
+    nonisolated private static func sha1(of url: URL) throws -> String {
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var hash = Insecure.SHA1()
+        while try autoreleasepool(invoking: {
+            let chunk = try file.read(upToCount: 4 * 1024 * 1024) ?? Data()
+            hash.update(data: chunk)
+            return !chunk.isEmpty
+        }) {}
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The oldest devices start from the code in their chip. It is not in the firmware, so it comes separately.
+    nonisolated private static func getBootROM(for entry: FirmwareEntry) async throws {
+        guard let board = Board(rawValue: entry.board), !board.isKBoot,
+              let file = FirmwareFile.bootROMs.first(where: { $0.name == board.bootrom }) else { return }
+        let destination = bootROMFolder.appendingPathComponent(file.name)
+        guard !FileManager.default.fileExists(atPath: destination.path) else { return }
+        try FileManager.default.createDirectory(at: bootROMFolder, withIntermediateDirectories: true)
+        try await FirmwareInstaller.install(file, in: bootROMFolder) { _, _ in }
+    }
+
+    nonisolated private static var toolsFolder: URL { workFolder.appendingPathComponent("tools", isDirectory: true) }
+
+    /// The app carries the programs for the guest as text, since what signs the app must not take them for its own.
+    nonisolated private static func unpackTools(_ file: URL) throws {
+        let tools = try JSONDecoder().decode([String: Data].self, from: Data(contentsOf: file))
+        try FileManager.default.createDirectory(at: toolsFolder, withIntermediateDirectories: true)
+        for (name, contents) in tools {
+            try contents.write(to: toolsFolder.appendingPathComponent(name))
+        }
+    }
+
+    /// Runs the device while it is being set up, until it stops or its log has the text.
+    nonisolated private static func boot(_ arguments: [String], serial: URL, stop: String?, timeout: Double) throws
+        -> (exited: Bool, sawStop: Bool) {
+        try start(arguments, log: folder.appendingPathComponent("setup.log"))
+        let isFinished = { lighttouch_state() == Int32(QEMU_IOS_STATE_FINISHED.rawValue) }
+        let end = Date().addingTimeInterval(timeout)
+        var sawStop = false
+        while !isFinished(), !sawStop, Date() < end {
+            Thread.sleep(forTimeInterval: 0.3)
+            if let stop, let log = try? String(contentsOf: serial, encoding: .isoLatin1) {
+                sawStop = log.contains(stop)
+            }
+        }
+        let exited = isFinished()
+        // Nothing may write to the files of the device once this returns.
+        let deadline = Date().addingTimeInterval(30)
+        while !isFinished() {
+            lighttouch_request_stop()
+            guard Date() < deadline else { throw LightTouchDevices.Failure("The emulator did not stop. Reopen the app.") }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return (exited, sawStop)
+    }
+
+    // MARK: Starting
+
+    /// Tells the converter about the machines, which only the engine knows.
+    nonisolated private static func useMachines() throws {
+        try LightTouchDevices.use(machines())
+    }
+
+    nonisolated private static func machines() throws -> [DeviceInfo] {
+        var message = [CChar](repeating: 0, count: 512)
+        guard lighttouch_load(&message, message.count) else {
+            throw LightTouchDevices.Failure(String(cString: message))
+        }
+        var machines: [DeviceInfo] = []
+        while let machine = lighttouch_machine_at(Int32(machines.count))?.pointee {
+            machines.append(DeviceInfo(
+                machine: String(cString: machine.machine), board: String(cString: machine.board),
+                screenWidth: Int(machine.screen_width), screenHeight: Int(machine.screen_height),
+                screenScale: Int(machine.screen_scale), defaultOrientation: Int(machine.default_orientation),
+                hasCellular: machine.has_cellular, hasUSBHost: machine.has_usb_host, hasCompass: machine.has_compass,
+                panelMin: Int(machine.panel_min), panelMaxWidth: Int(machine.panel_max_width),
+                panelMaxHeight: Int(machine.panel_max_height), panelWidthStep: Int(machine.panel_width_step),
+                panelMaxPixels: Int(machine.panel_max_pixels)))
+        }
+        return machines
+    }
+
+    nonisolated private static func start(_ arguments: [String], log: URL) throws {
+        var message = [CChar](repeating: 0, count: 512)
+        var pointers: [UnsafePointer<CChar>?] = arguments.map { UnsafePointer(strdup($0)) }
+        defer { pointers.forEach { free(UnsafeMutablePointer(mutating: $0)) } }
+        guard lighttouch_start(Int32(arguments.count), &pointers, log.path, &message, message.count) == 0 else {
+            throw LightTouchDevices.Failure(String(cString: message))
+        }
+    }
+
+    func start(_ id: String, board: String, store: QEMUFileStore) {
+        guard task == nil, !store.isRunning else { return }
+        store.refreshJITStatus()
+        do {
+            guard !store.needsRelaunch else {
+                throw LightTouchDevices.Failure("Close and reopen the app to start a device again.")
+            }
+            guard store.jitAvailable else { throw LightTouchDevices.Failure(store.jitDescription) }
+            let machines = try Self.machines()
+            LightTouchDevices.use(machines)
+            guard let machine = machines.first(where: { $0.board == board }) else {
+                throw LightTouchDevices.Failure("The emulator does not have this device.")
+            }
+            let folder = Self.folder(of: id)
+            let arguments = try LightTouchDevices.arguments(
+                base: folder.appendingPathComponent("base", isDirectory: true),
+                changes: folder.appendingPathComponent("changes", isDirectory: true),
+                bootroms: Self.bootROMFolder, serial: folder.appendingPathComponent("console.log"))
+            try Self.start(arguments, log: folder.appendingPathComponent("emulator.log"))
+            message = nil
+            let engine = LightTouchGuestEngine(panelSize: machine.screenPixels)
+            engine.startAudio()
+            store.show(engine)
+        } catch {
+            message = (id, Self.describe(error))
+        }
+    }
+
+    // MARK: Removing
+
+    /// Takes back everything that the device has saved.
+    func erase(_ id: String) {
+        remove(Self.folder(of: id).appendingPathComponent("changes"), of: id, done: "It is as new again.")
+    }
+
+    func delete(_ id: String) {
+        remove(Self.folder(of: id), of: id, done: "Deleted.")
+        reload()
+    }
+
+    private func remove(_ url: URL, of id: String, done: String) {
+        guard task == nil, lighttouch_state() != Int32(QEMU_IOS_STATE_RUNNING.rawValue) else { return }
+        do {
+            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            message = (id, done)
+        } catch {
+            message = (id, error.localizedDescription)
+        }
+    }
+}

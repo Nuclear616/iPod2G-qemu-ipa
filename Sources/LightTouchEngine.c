@@ -1,0 +1,221 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "LightTouchEngine.h"
+
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "QEMURuntime.h"
+
+enum { ENGINE_STACK_SIZE = 8 * 1024 * 1024 };
+
+/* What the framework exports. */
+static struct {
+    int (*main)(int argc, char **argv);
+    const lighttouch_machine *(*device_info_at)(int index);
+    void (*attach)(void (*callback)(void *), void *context);
+    bool (*ready)(void);
+    bool (*frame)(const void **pixels, int *width, int *height, uint64_t *serial);
+    void (*touch)(int slot, int phase, double x, double y);
+    void (*touch2)(int phase, double x, double y);
+    void (*button)(int button, bool down);
+    void (*pause)(void);
+    void (*resume)(void);
+    void (*quit)(void);
+    uint64_t (*audio_start)(void);
+    int (*audio_read)(uint64_t generation, void *buffer, int capacity, double *seconds);
+} engine;
+
+static atomic_int engine_state = QEMU_IOS_STATE_IDLE;
+static int engine_argc;
+static char **engine_argv;
+/* Only the thread that reads the sound uses it. */
+static uint64_t audio_generation;
+
+static int fail(char *buffer, size_t capacity, const char *message) {
+    if (buffer && capacity) {
+        snprintf(buffer, capacity, "%s", message);
+    }
+    return -1;
+}
+
+bool lighttouch_load(char *error_message, size_t error_capacity) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static bool loaded;
+    const struct { const char *name; void **function; } symbols[] = {
+        {"qemu_ios_main", (void **)&engine.main},
+        {"qemu_ios_device_info_at", (void **)&engine.device_info_at},
+        {"qemu_ios_ui_attach", (void **)&engine.attach},
+        {"qemu_ios_ui_ready", (void **)&engine.ready},
+        {"qemu_ios_ui_frame", (void **)&engine.frame},
+        {"qemu_ios_ui_touch", (void **)&engine.touch},
+        {"qemu_ios_ui_touch2", (void **)&engine.touch2},
+        {"qemu_ios_ui_button", (void **)&engine.button},
+        {"qemu_ios_ui_pause", (void **)&engine.pause},
+        {"qemu_ios_ui_resume", (void **)&engine.resume},
+        {"qemu_ios_ui_quit", (void **)&engine.quit},
+        {"qemu_ios_audio_capture_start", (void **)&engine.audio_start},
+        {"qemu_ios_audio_capture_read", (void **)&engine.audio_read},
+    };
+    pthread_mutex_lock(&lock);
+    if (!loaded) {
+        void *library = dlopen("@executable_path/Frameworks/LightTouchEngine.framework/LightTouchEngine",
+                               RTLD_NOW | RTLD_LOCAL);
+        const char *problem = library ? NULL : dlerror();
+        for (size_t i = 0; library && !problem && i < sizeof(symbols) / sizeof(symbols[0]); i++) {
+            *symbols[i].function = dlsym(library, symbols[i].name);
+            if (!*symbols[i].function) {
+                problem = symbols[i].name;
+            }
+        }
+        loaded = library && !problem;
+        if (!loaded && error_message && error_capacity) {
+            snprintf(error_message, error_capacity, "The emulator could not be loaded: %s",
+                     problem ? problem : "unknown error");
+        }
+    }
+    bool result = loaded;
+    pthread_mutex_unlock(&lock);
+    return result;
+}
+
+const lighttouch_machine *lighttouch_machine_at(int index) {
+    return lighttouch_load(NULL, 0) ? engine.device_info_at(index) : NULL;
+}
+
+int lighttouch_state(void) {
+    return atomic_load(&engine_state);
+}
+
+static bool is_running(void) {
+    return atomic_load(&engine_state) == QEMU_IOS_STATE_RUNNING && engine.ready();
+}
+
+/* The app looks for a new frame whenever its own screen refreshes. */
+static void frame_is_ready(void *context) {
+    (void)context;
+}
+
+static void *engine_thread(void *unused) {
+    (void)unused;
+    pthread_setname_np("Light Touch main loop");
+    engine.attach(frame_is_ready, NULL);
+    atomic_store(&engine_state, QEMU_IOS_STATE_RUNNING);
+    engine.main(engine_argc, engine_argv);
+    atomic_store(&engine_state, QEMU_IOS_STATE_FINISHED);
+    return NULL;
+}
+
+int lighttouch_start(int argc, const char *const *argv, const char *log,
+                     char *error_message, size_t error_capacity) {
+    if (!lighttouch_load(error_message, error_capacity)) {
+        return -1;
+    }
+    if (qemu_ios_jit_check() != QEMU_IOS_JIT_READY) {
+        return fail(error_message, error_capacity, "Enable JIT for this app, then return here.");
+    }
+    int expected = QEMU_IOS_STATE_IDLE;
+    if (!atomic_compare_exchange_strong(&engine_state, &expected, QEMU_IOS_STATE_STARTING)) {
+        return fail(error_message, error_capacity, "Close and reopen the app to start a device again.");
+    }
+
+    engine_argc = argc;
+    engine_argv = calloc((size_t)argc + 1, sizeof(*engine_argv));
+    for (int i = 0; engine_argv && i < argc; i++) {
+        engine_argv[i] = strdup(argv[i]);
+    }
+    /* The engine explains on the standard error why it exits. */
+    int file = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (file >= 0) {
+        dup2(file, STDOUT_FILENO);
+        dup2(file, STDERR_FILENO);
+        close(file);
+        setvbuf(stdout, NULL, _IOLBF, 0);
+    }
+    /* iPhone OS 3 does not start without this, see BootRecipe.iPod in Light Touch. */
+    setenv("IT_TVOUT_READY", "1", 1);
+
+    pthread_t thread;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    pthread_attr_setstacksize(&attributes, ENGINE_STACK_SIZE);
+    pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+    pthread_attr_set_qos_class_np(&attributes, QOS_CLASS_USER_INTERACTIVE, 0);
+    int result = engine_argv ? pthread_create(&thread, &attributes, engine_thread, NULL) : -1;
+    pthread_attr_destroy(&attributes);
+    if (result != 0) {
+        atomic_store(&engine_state, QEMU_IOS_STATE_IDLE);
+        return fail(error_message, error_capacity, "Could not create the thread of the emulator.");
+    }
+    return 0;
+}
+
+void lighttouch_request_stop(void) {
+    if (is_running()) {
+        engine.quit();
+    }
+}
+
+bool lighttouch_copy_frame(void *destination, size_t capacity, qemu_ios_frame_info *info) {
+    const void *pixels = NULL;
+    int width = 0, height = 0;
+    uint64_t serial = info->sequence;
+    if (!is_running() || !engine.frame(&pixels, &width, &height, &serial) || width <= 0 || height <= 0) {
+        return false;
+    }
+    info->width = width;
+    info->height = height;
+    info->stride = width * 4;
+    size_t size = (size_t)info->stride * (size_t)height;
+    if (size > capacity) {
+        return false;
+    }
+    /* The engine keeps a few frames, so it does not overwrite this one meanwhile. */
+    memcpy(destination, pixels, size);
+    info->sequence = serial;
+    return true;
+}
+
+void lighttouch_send_touch(int finger, lighttouch_touch_phase phase, double x, double y) {
+    if (!is_running()) {
+        return;
+    }
+    if (finger == 0) {
+        engine.touch(0, phase, x, y);
+    } else {
+        engine.touch2(phase, x, y);
+    }
+}
+
+void lighttouch_send_button(qemu_ios_button button, bool down) {
+    if (is_running()) {
+        engine.button(button, down);
+    }
+}
+
+void lighttouch_set_paused(bool paused) {
+    if (is_running()) {
+        paused ? engine.pause() : engine.resume();
+    }
+}
+
+int lighttouch_read_audio(void *buffer, int capacity) {
+    if (!is_running()) {
+        return 0;
+    }
+    if (!audio_generation) {
+        audio_generation = engine.audio_start();
+    }
+    double seconds = 0;
+    int count = audio_generation ? engine.audio_read(audio_generation, buffer, capacity, &seconds) : 0;
+    if (count < 0) {
+        audio_generation = 0; /* It has expired, so the next call starts again. */
+        return 0;
+    }
+    return count;
+}

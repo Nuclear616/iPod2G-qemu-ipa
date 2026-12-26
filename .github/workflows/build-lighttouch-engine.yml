@@ -1,17 +1,9 @@
 name: Build the LightTouch engine
 
+# build-ipa.yml runs this. Both jobs keep what they built until what goes into it changes.
 on:
-  push:
-    branches: ["claude/**"]
-    paths:
-      - "engine/lighttouch/**"
-      - ".github/scripts/build-ios-sysroot.sh"
-      - ".github/workflows/build-lighttouch-engine.yml"
+  workflow_call:
   workflow_dispatch:
-
-concurrency:
-  group: lighttouch-engine-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -24,7 +16,15 @@ jobs:
       - name: Checkout app repository
         uses: actions/checkout@v4
 
+      - name: Restore the engine
+        id: engine
+        uses: actions/cache/restore@v4
+        with:
+          path: build/lighttouch
+          key: lighttouch-engine-${{ hashFiles('engine/lighttouch/build.sh', 'engine/lighttouch/patches/**', '.github/scripts/build-ios-sysroot.sh', '.github/workflows/build-lighttouch-engine.yml') }}
+
       - name: Checkout the engine of LightTouch
+        if: steps.engine.outputs.cache-hit != 'true'
         uses: actions/checkout@v4
         with:
           repository: samhenrigold/qemu-ios
@@ -33,6 +33,7 @@ jobs:
           submodules: false
 
       - name: Checkout UTM iOS dependency build helpers
+        if: steps.engine.outputs.cache-hit != 'true'
         uses: actions/checkout@v4
         with:
           repository: utmapp/UTM
@@ -44,27 +45,32 @@ jobs:
             scripts/fixup.sh
 
       - name: Install iOS cross-build tools
+        if: steps.engine.outputs.cache-hit != 'true'
         run: |
           brew install autoconf automake libtool meson ninja pkg-config gettext cmake glib bison jq
           echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
 
       - name: Set up supported Python
+        if: steps.engine.outputs.cache-hit != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
       - name: Install QEMU Python build helper
+        if: steps.engine.outputs.cache-hit != 'true'
         run: python -m pip install --upgrade pip setuptools distlib six pyparsing pyyaml mako
 
       - name: Restore iOS dependency sysroot
         id: sysroot
+        if: steps.engine.outputs.cache-hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: upstream-utm/scripts/sysroot-iOS-arm64
           key: ios-sysroot-${{ runner.os }}-${{ hashFiles('.github/scripts/build-ios-sysroot.sh', 'upstream-utm/scripts/build_dependencies.sh') }}
 
       - name: Build the engine
+        if: steps.engine.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -77,11 +83,18 @@ jobs:
           tail -n 25 build/lighttouch-build.log
 
       - name: Save iOS dependency sysroot
-        if: always() && steps.sysroot.outputs.cache-hit != 'true' && hashFiles('upstream-utm/scripts/sysroot-iOS-arm64/.complete') != ''
+        if: always() && steps.engine.outputs.cache-hit != 'true' && steps.sysroot.outputs.cache-hit != 'true' && hashFiles('upstream-utm/scripts/sysroot-iOS-arm64/.complete') != ''
         uses: actions/cache/save@v4
         with:
           path: upstream-utm/scripts/sysroot-iOS-arm64
           key: ${{ steps.sysroot.outputs.cache-primary-key }}
+
+      - name: Save the engine
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/lighttouch
+          key: ${{ steps.engine.outputs.cache-primary-key }}
 
       - name: Upload the engine
         if: always()
@@ -102,7 +115,15 @@ jobs:
       - name: Checkout app repository
         uses: actions/checkout@v4
 
+      - name: Restore the guest tools
+        id: tools
+        uses: actions/cache@v4
+        with:
+          path: build/lighttouch-guest-tools
+          key: lighttouch-guest-tools-${{ hashFiles('engine/lighttouch/guest-tools.sh', '.github/workflows/build-lighttouch-engine.yml') }}
+
       - name: Checkout the engine of LightTouch
+        if: steps.tools.outputs.cache-hit != 'true'
         uses: actions/checkout@v4
         with:
           repository: samhenrigold/qemu-ios
@@ -112,6 +133,7 @@ jobs:
           submodules: false
 
       - name: Build the guest tools
+        if: steps.tools.outputs.cache-hit != 'true'
         run: |
           brew install ldid
           bash engine/lighttouch/guest-tools.sh upstream-lighttouch build/lighttouch-guest-tools
@@ -123,42 +145,3 @@ jobs:
           path: build/lighttouch-guest-tools/
           if-no-files-found: error
           retention-days: 14
-
-  # What turns Apple's firmware files into devices, on the iPhone.
-  converter:
-    runs-on: macos-15
-    timeout-minutes: 40
-    steps:
-      - name: Checkout app repository
-        uses: actions/checkout@v4
-
-      - name: Checkout the app of LightTouch
-        uses: actions/checkout@v4
-        with:
-          repository: samhenrigold/lighttouchmac
-          ref: d3d53f39ebc7f15261319d8e7efac6bb5c189a50
-          path: upstream-lighttouchmac
-          sparse-checkout: |
-            Packages
-            LightTouchMac/Resources
-          submodules: false
-
-      # It uses features of Swift 6.2.
-      - name: Compile the converter for iOS
-        shell: bash
-        run: |
-          set -euo pipefail
-          XCODE="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)"
-          export DEVELOPER_DIR="$XCODE/Contents/Developer"
-          xcodebuild -version
-          bash engine/lighttouch/prepare-converter.sh upstream-lighttouchmac
-          mkdir -p build
-          cd upstream-lighttouchmac/Packages/FirmwareKit
-          if ! xcodebuild build -scheme FirmwareKit -destination 'generic/platform=iOS' -configuration Release \
-            -derivedDataPath "$GITHUB_WORKSPACE/build/converter" -skipMacroValidation -skipPackagePluginValidation \
-            CODE_SIGNING_ALLOWED=NO > "$GITHUB_WORKSPACE/build/converter.log" 2>&1; then
-            grep -E "error:" "$GITHUB_WORKSPACE/build/converter.log" | sort -u | head -n 80
-            tail -n 20 "$GITHUB_WORKSPACE/build/converter.log"
-            exit 1
-          fi
-          tail -n 5 "$GITHUB_WORKSPACE/build/converter.log"

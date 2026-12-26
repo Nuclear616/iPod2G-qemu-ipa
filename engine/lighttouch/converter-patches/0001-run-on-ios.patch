@@ -50,6 +50,17 @@
                  .product(
                      name: "Unrar", package: "Unrar.swift",
                      condition: .when(platforms: [.macOS, .linux])),
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/Archive/Archive.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/Archive/Archive.swift
+@@ -74,7 +74,7 @@
+         let archive = try archive()
+         let entry = try entry(member, in: archive)
+         let pipe = Pipe()
+-        #if os(macOS)
++        #if canImport(Darwin)
+             // When body stops reading early, the writer must get EPIPE, not a SIGPIPE that kills the process before
+             // body's error is reported (nothing in firmwarekit ignores SIGPIPE).
+             _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/DiskImage/DiskImage.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/DiskImage/DiskImage.swift
 @@ -16,13 +16,6 @@
@@ -151,6 +162,67 @@
 +        forgetCatalog()
 +    }
 +}
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/K48NAND/K48NANDImage.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/K48NAND/K48NANDImage.swift
+@@ -153,7 +153,7 @@
+             FirmwareError(.internal, "compact \(path): \(String(cString: strerror(errno)))")
+         }
+         func punch(_ from: Int, _ to: Int) throws {
+-            #if os(macOS)
++            #if canImport(Darwin)
+                 var hole = fpunchhole_t(fp_flags: 0, reserved: 0, fp_offset: off_t(from), fp_length: off_t(to - from))
+                 guard fcntl(fd, F_PUNCHHOLE, &hole) == 0 else { throw fail() }
+                 punched += to - from
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45Recipe.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45Recipe.swift
+@@ -369,6 +369,7 @@
+                 v,
+                 helpers: c.o.guestTools,
+                 gles: recipe.options["gles_shim"] ?? true,
++                packs: recipe.options["guest_tools"] ?? true,
+                 fit: c.fit,
+                 log: c.log
+             )
+@@ -423,10 +424,11 @@
+         _ v: any VolumeFiles,
+         helpers: URL,
+         gles: Bool,
++        packs: Bool = true,
+         fit: FitCheck.Log = FitCheck.Log(),
+         log: (String) -> Void
+     )
+-        throws -> ([String: Any], GuestPackage.Record, [String])
++        throws -> ([String: Any], GuestPackage.Record?, [String])
+     {
+         var front = false
+         var report: [String: Any] = [:]
+@@ -440,15 +442,17 @@
+         } else {
+             report["gles"] = "gles off; software LayerKit"
+         }
+-        let (seeded, record) = try SystemEdits.seedGuestPackage(
+-            v,
+-            helpers: helpers,
+-            arch: "armv6",
+-            gles: front,
+-            fit: fit,
+-            log: log
+-        )
+-        if front, !record.hooks.contains("/" + N72Board.openGLES) {
++        let (seeded, record): ([String], GuestPackage.Record?) =
++            packs
++            ? try SystemEdits.seedGuestPackage(
++                v,
++                helpers: helpers,
++                arch: "armv6",
++                gles: front,
++                fit: fit,
++                log: log
++            ) : ([], nil)
++        if front, record?.hooks.contains("/" + N72Board.openGLES) != true {
+             // LK_ENABLE_OGL=1 over the stock IMG driver drives the MBX's tile accelerator, which qemu-ios doesn't
+             // model: fail rather than wedge
+             throw FirmwareError(
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72Recipe.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72Recipe.swift
 @@ -515,6 +515,17 @@

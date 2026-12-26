@@ -1,0 +1,59 @@
+// Does what the app does with a device, but on a computer.
+//
+// DeviceTest setup <catalog> <id> <ipsw> <boot ROMs> <guest tools> <engine> <machines.json> <new device>
+//     Sets a device up. engine is a qemu-system-arm of Light Touch's engine, and machines.json the list of its
+//     machines as LightTouchDevice prints it.
+// DeviceTest arguments <device> <boot ROMs> <serial log> <machines.json>
+//     Prints the arguments to start it with, one per line.
+
+import Foundation
+import HostRuntime
+
+let command = Array(CommandLine.arguments.dropFirst())
+func url(_ index: Int) -> URL { URL(fileURLWithPath: command[index]) }
+
+func useMachines(_ file: URL) throws {
+    struct List: Decodable { var machines: [DeviceInfo] }
+    LightTouchDevices.use(try JSONDecoder().decode(List.self, from: Data(contentsOf: file)).machines)
+}
+
+switch command.first {
+case "setup" where command.count == 9:
+    try useMachines(url(7))
+    let engine = url(6)
+    let device = url(8)
+    let work = device.appendingPathComponent("work", isDirectory: true)
+    try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+    try await LightTouchDevices.setUp(
+        .init(catalog: url(1), id: command[2], ipsw: url(3), bootroms: url(4), guestTools: url(5)),
+        at: device.appendingPathComponent("base", isDirectory: true), work: work,
+        progress: { print(String(format: "%3.0f%% %@", $1 * 100, $0 as NSString)) },
+        boot: { arguments, serial, stop, timeout in
+            print("boot: \(arguments.joined(separator: " "))")
+            let process = Process()
+            process.executableURL = engine
+            process.arguments = Array(arguments.dropFirst())
+            try process.run()
+            let end = Date().addingTimeInterval(timeout)
+            var sawStop = false
+            while process.isRunning, !sawStop, Date() < end {
+                Thread.sleep(forTimeInterval: 0.3)
+                let log = (try? String(contentsOf: serial, encoding: .isoLatin1)) ?? ""
+                sawStop = stop.map(log.contains) ?? false
+            }
+            let exited = !process.isRunning
+            if !exited { process.terminate() }
+            process.waitUntilExit()
+            return (exited, sawStop)
+        })
+    try FileManager.default.removeItem(at: work)
+case "arguments" where command.count == 5:
+    try useMachines(url(4))
+    let arguments = try LightTouchDevices.arguments(
+        base: url(1).appendingPathComponent("base", isDirectory: true),
+        changes: url(1).appendingPathComponent("changes", isDirectory: true), bootroms: url(2), serial: url(3))
+    print(arguments.joined(separator: "\n"))
+default:
+    print("See main.swift for the arguments.")
+    exit(2)
+}

@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "LightTouchEngine.h"
 #include "NANDArchive.h"
 #include "QEMUBridge.h"
 

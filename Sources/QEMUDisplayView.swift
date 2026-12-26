@@ -1,13 +1,14 @@
 import SwiftUI
 import UIKit
 
-/// Shows the guest's 320×480 panel and forwards touches to it.
+/// Shows the guest's panel and forwards touches to it.
 struct GuestScreen: UIViewRepresentable {
+    let engine: GuestEngine
     /// Called once, on the main thread, when the first frame is on screen.
     var onFirstFrame: () -> Void = {}
 
     func makeUIView(context: Context) -> GuestScreenView {
-        let view = GuestScreenView()
+        let view = GuestScreenView(engine: engine)
         view.onFirstFrame = onFirstFrame
         return view
     }
@@ -21,24 +22,28 @@ struct GuestScreen: UIViewRepresentable {
     }
 }
 
-/// QEMU keeps the newest picture in a mailbox (see engine/ios-bridge.c). This
-/// view checks it on every screen refresh and only redraws if it has changed.
+/// The engine keeps the newest picture. This view checks it on every screen
+/// refresh and only redraws if it has changed.
 final class GuestScreenView: UIView {
     var onFirstFrame: () -> Void = {}
 
     private var displayLink: CADisplayLink?
     private var shownSequence: UInt64 = 0
-    private var guestSize = CGSize(width: Int(QEMU_IOS_DISPLAY_WIDTH), height: Int(QEMU_IOS_DISPLAY_HEIGHT))
+    private let engine: GuestEngine
+    private var guestSize: CGSize
     private let screenLayer = CALayer()
-    /// The finger that acts as the guest's touch; the device model has only one.
-    private var activeTouch: UITouch?
+    /// The fingers that the guest knows of, at most as many as the engine can follow.
+    private var fingers: [UITouch?]
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(engine: GuestEngine) {
+        self.engine = engine
+        guestSize = engine.panelSize
+        fingers = Array(repeating: nil, count: engine.fingers)
+        super.init(frame: .zero)
         backgroundColor = .black
-        isMultipleTouchEnabled = false
+        isMultipleTouchEnabled = engine.fingers > 1
         isAccessibilityElement = true
-        accessibilityLabel = "Emulated iPod touch display"
+        accessibilityLabel = "Emulated display"
         accessibilityTraits = .allowsDirectInteraction
         screenLayer.isOpaque = true
         screenLayer.contentsGravity = .resize
@@ -70,7 +75,7 @@ final class GuestScreenView: UIView {
     func stop() {
         displayLink?.invalidate()
         displayLink = nil
-        releaseTouch()
+        for finger in fingers.indices { end(finger) }
     }
 
     override func layoutSubviews() {
@@ -88,83 +93,58 @@ final class GuestScreenView: UIView {
     }
 
     fileprivate func refresh() {
-        guard qemu_ios_display_sequence() != shownSequence, let image = copyFrame() else { return }
+        guard let frame = engine.frame(after: shownSequence) else { return }
         let isFirst = shownSequence == 0
-        shownSequence = image.sequence
-        let size = CGSize(width: image.image.width, height: image.image.height)
+        shownSequence = frame.sequence
+        let size = CGSize(width: frame.image.width, height: frame.image.height)
         if size != guestSize {
             guestSize = size
             setNeedsLayout()
         }
-        screenLayer.contents = image.image
+        screenLayer.contents = frame.image
         if isFirst { onFirstFrame() }
-    }
-
-    private func copyFrame() -> (image: CGImage, sequence: UInt64)? {
-        var info = qemu_ios_frame_info()
-        var capacity = Int(guestSize.width) * Int(guestSize.height) * 4
-        // The second attempt is for when the guest has changed resolution.
-        for _ in 0..<2 {
-            guard capacity > 0, let pixels = malloc(capacity) else { return nil }
-            if qemu_ios_display_copy(pixels, capacity, &info) {
-                let size = Int(info.stride) * Int(info.height)
-                let data = Data(bytesNoCopy: pixels, count: size, deallocator: .free)
-                return makeImage(data, info).map { ($0, info.sequence) }
-            }
-            free(pixels)
-            capacity = Int(info.stride) * Int(info.height)
-        }
-        return nil
-    }
-
-    private func makeImage(_ data: Data, _ info: qemu_ios_frame_info) -> CGImage? {
-        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
-        // Little-endian 32-bit words of the form 0x00RRGGBB.
-        let format = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue).union(.byteOrder32Little)
-        return CGImage(width: Int(info.width), height: Int(info.height),
-                       bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: Int(info.stride),
-                       space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-                       bitmapInfo: format, provider: provider, decode: nil,
-                       shouldInterpolate: true, intent: .defaultIntent)
     }
 
     // MARK: Touch
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard activeTouch == nil, let touch = touches.first,
-              guestRect.contains(touch.location(in: self)) else { return }
-        activeTouch = touch
-        send(touch, down: true)
+        for touch in touches where guestRect.contains(touch.location(in: self)) {
+            guard let finger = fingers.firstIndex(where: { $0 == nil }) else { return }
+            fingers[finger] = touch
+            send(finger, LIGHTTOUCH_TOUCH_BEGAN)
+        }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = activeTouch, touches.contains(touch) else { return }
-        send(touch, down: true)
+        for (finger, touch) in fingers.enumerated() {
+            if let touch, touches.contains(touch) { send(finger, LIGHTTOUCH_TOUCH_MOVED) }
+        }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = activeTouch, touches.contains(touch) else { return }
-        activeTouch = nil
-        send(touch, down: false)
+        for (finger, touch) in fingers.enumerated() {
+            if let touch, touches.contains(touch) { end(finger) }
+        }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         touchesEnded(touches, with: event)
     }
 
-    private func releaseTouch() {
-        guard let touch = activeTouch else { return }
-        activeTouch = nil
-        send(touch, down: false)
+    private func end(_ finger: Int) {
+        guard fingers[finger] != nil else { return }
+        send(finger, LIGHTTOUCH_TOUCH_ENDED)
+        fingers[finger] = nil
     }
 
-    private func send(_ touch: UITouch, down: Bool) {
+    private func send(_ finger: Int, _ phase: lighttouch_touch_phase) {
         let rect = guestRect
-        guard rect.width > 0, rect.height > 0 else { return }
+        guard let touch = fingers[finger], rect.width > 0, rect.height > 0 else { return }
         let point = touch.location(in: self)
-        // The bridge clamps to the panel, so drags may run past the edge.
-        qemu_ios_send_touch(Float((point.x - rect.minX) / rect.width),
-                            Float((point.y - rect.minY) / rect.height), down)
+        // Drags may run past the edge of the panel.
+        engine.send(phase, finger: finger,
+                    x: min(max((point.x - rect.minX) / rect.width, 0), 1),
+                    y: min(max((point.y - rect.minY) / rect.height, 0), 1))
     }
 }
 
@@ -177,6 +157,7 @@ private final class DisplayLinkProxy: NSObject {
 /// A hardware button which stays pressed for as long as the finger is down, so
 /// that long presses (power off, icon rearranging) work as on the device.
 struct HardwareButton<Label: View>: View {
+    let engine: GuestEngine
     let button: qemu_ios_button
     let name: String
     @ViewBuilder let label: () -> Label
@@ -194,20 +175,21 @@ struct HardwareButton<Label: View>: View {
             .accessibilityLabel(name)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction {
-                qemu_ios_send_button(button, true)
-                qemu_ios_send_button(button, false)
+                engine.send(button, down: true)
+                engine.send(button, down: false)
             }
     }
 
     private func setPressed(_ pressed: Bool) {
         guard pressed != isPressed else { return }
         isPressed = pressed
-        qemu_ios_send_button(button, pressed)
+        engine.send(button, down: pressed)
     }
 }
 
-/// The running iPod: full screen, with its hardware buttons.
+/// The running device: full screen, with its hardware buttons.
 struct EmulatorScreen: View {
+    let engine: GuestEngine
     @EnvironmentObject private var fileStore: QEMUFileStore
     @State private var hasPicture = false
     @State private var confirmingStop = false
@@ -215,26 +197,26 @@ struct EmulatorScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                HardwareButton(button: QEMU_IOS_BUTTON_POWER, name: "Sleep/Wake") { icon("power") }
-                HardwareButton(button: QEMU_IOS_BUTTON_VOLUME_DOWN, name: "Volume down") { icon("speaker.minus.fill") }
-                HardwareButton(button: QEMU_IOS_BUTTON_VOLUME_UP, name: "Volume up") { icon("speaker.plus.fill") }
+                HardwareButton(engine: engine, button: QEMU_IOS_BUTTON_POWER, name: "Sleep/Wake") { icon("power") }
+                HardwareButton(engine: engine, button: QEMU_IOS_BUTTON_VOLUME_DOWN, name: "Volume down") { icon("speaker.minus.fill") }
+                HardwareButton(engine: engine, button: QEMU_IOS_BUTTON_VOLUME_UP, name: "Volume up") { icon("speaker.plus.fill") }
                 Spacer()
                 Button { fileStore.setPaused(!fileStore.isPaused) } label: {
                     icon(fileStore.isPaused ? "play.fill" : "pause.fill")
                 }
                 .accessibilityLabel(fileStore.isPaused ? "Resume" : "Pause")
                 Button { confirmingStop = true } label: { icon("xmark") }
-                    .accessibilityLabel("Stop the iPod")
+                    .accessibilityLabel("Stop the device")
             }
             .buttonStyle(.plain)
             .padding(.horizontal, 8)
 
-            GuestScreen { hasPicture = true }
+            GuestScreen(engine: engine) { hasPicture = true }
                 .overlay {
                     if !hasPicture {
                         VStack(spacing: 10) {
                             ProgressView().tint(.white)
-                            Text("Starting the iPod…").font(.footnote).foregroundStyle(.white.opacity(0.7))
+                            Text("Starting…").font(.footnote).foregroundStyle(.white.opacity(0.7))
                         }
                     } else if fileStore.isPaused {
                         Label("Paused", systemImage: "pause.fill")
@@ -244,7 +226,7 @@ struct EmulatorScreen: View {
                     }
                 }
 
-            HardwareButton(button: QEMU_IOS_BUTTON_HOME, name: "Home") {
+            HardwareButton(engine: engine, button: QEMU_IOS_BUTTON_HOME, name: "Home") {
                 ZStack {
                     Circle().fill(LinearGradient(colors: [Color(white: 0.05), Color(white: 0.2)],
                                                  startPoint: .top, endPoint: .bottom))
@@ -259,7 +241,7 @@ struct EmulatorScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.ignoresSafeArea())
         .persistentSystemOverlays(.hidden)
-        .confirmationDialog("Stop the iPod?", isPresented: $confirmingStop, titleVisibility: .visible) {
+        .confirmationDialog("Stop the device?", isPresented: $confirmingStop, titleVisibility: .visible) {
             Button("Stop", role: .destructive) { fileStore.stopBoot() }
         } message: {
             Text("Changes from the last half minute may be lost. You will need to reopen this app to boot again.")
