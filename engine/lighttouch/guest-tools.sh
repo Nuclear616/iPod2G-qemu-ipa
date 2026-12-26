@@ -99,8 +99,17 @@ build_iphone5_tools() {
       rm -f "$WORK/a6-sym.o"
     done
   }
+  # The recipes compile some sources with defines that pull in extra calls
+  # (readlink behind A6_PREPARED_DATA_SEED, for one); pass them too so those
+  # names are collected. A define a source ignores does no harm.
+  local defines=(
+    -DIT_INITIAL_PREPARE=1 '-DA6_PREPARED_DATA_SEED="/usr/local/share/qemu/data-seed"'
+    -DUSE_CRT1OLD
+  )
   collect -D_FORTIFY_SOURCE=0
   collect
+  collect -D_FORTIFY_SOURCE=0 "${defines[@]}"
+  collect "${defines[@]}"
   local names
   names="$(sort -u "$WORK/a6.syms" | paste -sd, - | sed 's/,/, /g')"
   [ -z "$names" ] || names="$names, "
@@ -125,12 +134,52 @@ build_iphone5_tools() {
     fi
   }
   take() { cp -p "$@" "$OUTPUT/" || true; }
+  # Report a directly-built recipe that failed (its && chain short-circuited).
+  missed() { # <name> <log>
+    echo "guest-tools: the iPhone 5 recipe $1 did not build" >&2
+    sed 's/^/  '"$1"': /' "$2" >&2 || true
+    failed+=("$1")
+  }
 
   recipe it-restore "$WORK/it-restore" && take "$WORK/it-restore/it_initialize" "$WORK/it-restore/it_mobilegestalt"
   recipe launchd-cache "$OUTPUT/launchd-cache-template" || true
-  recipe it-proxy && take "$CONTRIB/it-proxy/httpget-armv7" "$CONTRIB/it-proxy/itproxy-armv7" "$CONTRIB/it-proxy/ittrust-armv7"
   recipe it-agent && take "$CONTRIB/it-agent/it_agent"
-  recipe appsync "$WORK/appsync" && take "$WORK/appsync/libappsync.dylib"
+
+  # it-proxy and appsync: build only what the iPhone 5 bakes in, directly. Their
+  # build.sh scripts also make 2.x-dyld and fat slices that the stub cannot link
+  # (the 2.x httpget has lazy binds; appsync's fortified build clashes with its
+  # own memcpy prototype), and set -eu would abort them before the armv7 output.
+  # A && chain fails fast, and the if captures it.
+  local d="$CONTRIB/it-proxy" o="$WORK/proxy"
+  mkdir -p "$o"
+  # The armv7 proxy, trust and httpget, entered through crt1old's _start.
+  if { cc6 "$CONTRIB/armv6-toolchain/crt1old.c" "$o/start.o" &&
+       cc6 "$d/httpget.c" "$o/httpget.o" &&
+       link6 -execute "$o/httpget-armv7" "$o/httpget.o" "$o/start.o" -e _start &&
+       ldid -S "$o/httpget-armv7" &&
+       cc6 "$d/itproxy.c" "$o/itproxy.o" -DUSE_CRT1OLD &&
+       link6 -execute "$o/itproxy-armv7" "$o/itproxy.o" "$o/start.o" -e _start &&
+       ldid -S "$o/itproxy-armv7" &&
+       cc6 "$d/ittrust.c" "$o/ittrust.o" -DUSE_CRT1OLD &&
+       link6 -execute "$o/ittrust-armv7" "$o/ittrust.o" "$o/start.o" -e _start &&
+       ldid -S"$d/ittrust.entitlements" "$o/ittrust-armv7"
+     } >"$WORK/it-proxy.log" 2>&1
+  then take "$o/httpget-armv7" "$o/itproxy-armv7" "$o/ittrust-armv7"
+  else missed it-proxy "$WORK/it-proxy.log"
+  fi
+
+  # AppSync as a single armv7 dylib: fortify off so appsync.c's own memcpy
+  # prototype does not clash with the fortified builtin; dynamic_lookup binds
+  # the MIS, CF/Sec and objc symbols in the host at load.
+  mkdir -p "$WORK/appsync"
+  if { cc6 "$CONTRIB/appsync/appsync.c" "$WORK/appsync/appsync.o" -D_FORTIFY_SOURCE=0 &&
+       link6 -dylib "$WORK/appsync/libappsync.dylib" "$WORK/appsync/appsync.o" \
+         -install_name /usr/lib/libappsync.dylib -undefined dynamic_lookup &&
+       ldid -S "$WORK/appsync/libappsync.dylib"
+     } >"$WORK/appsync.log" 2>&1
+  then take "$WORK/appsync/libappsync.dylib"
+  else missed appsync "$WORK/appsync.log"
+  fi
 
   if [ "${#failed[@]}" -eq 0 ]; then
     echo "guest-tools: built the iPhone 5 helpers"
