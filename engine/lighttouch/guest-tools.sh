@@ -83,10 +83,10 @@ build_iphone5_tools() {
 
   # This repository's own, which finishes the installations of Cydia.
   mkdir -p "$CONTRIB/it-packages"
-  cp "$HERE/guest/it_packages.c" "$CONTRIB/it-packages/"
+  cp "$HERE/guest/it_packages.c" "$HERE/guest/iconv.c" "$CONTRIB/it-packages/"
 
   local sources=(
-    it-packages/it_packages.c
+    it-packages/it_packages.c it-packages/iconv.c
     it-restore/restore.c it-restore/data.c it-restore/mobilegestalt-parent.c
     it-restore/mobilegestalt-worker.c it-proxy/itproxy.c it-proxy/httpget.c
     it-proxy/ittrust.c it-agent/it_agent.c it-agent/it_typein.c
@@ -153,9 +153,13 @@ build_iphone5_tools() {
   if { cc6 "$CONTRIB/armv6-toolchain/crt1old.c" "$p/start.o" -D_FORTIFY_SOURCE=0 &&
        cc6 "$CONTRIB/it-packages/it_packages.c" "$p/it_packages.o" -D_FORTIFY_SOURCE=0 &&
        link6 -execute "$p/it_packages" "$p/it_packages.o" "$p/start.o" -e _start &&
-       ldid "-S$CONTRIB/it-restore/entitlements.plist" "$p/it_packages"
+       ldid "-S$CONTRIB/it-restore/entitlements.plist" "$p/it_packages" &&
+       cc6 "$CONTRIB/it-packages/iconv.c" "$p/iconv.o" -D_FORTIFY_SOURCE=0 &&
+       link6 -dylib "$p/libiconv.2.dylib" "$p/iconv.o" -install_name /usr/lib/libiconv.2.dylib \
+         -compatibility_version 7.0.0 -current_version 7.0.0 -not_for_dyld_shared_cache &&
+       ldid -S "$p/libiconv.2.dylib"
      } >"$WORK/it-packages.log" 2>&1
-  then take "$p/it_packages"
+  then take "$p/it_packages" "$p/libiconv.2.dylib"
   else missed it-packages "$WORK/it-packages.log"
   fi
   recipe launchd-cache "$OUTPUT/launchd-cache-template" || true

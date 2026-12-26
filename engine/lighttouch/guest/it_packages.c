@@ -12,11 +12,15 @@
 #include <unistd.h>
 
 extern int reboot(int);
+extern int mount(const char *, const char *, int, void *);
 extern int unmount(const char *, int);
 
 #define SYSTEM "/mnt1"
 #define DATA SYSTEM "/private/var"
 #define SCRIPT "/usr/libexec/cydia/install-queue"
+/* iOS has its libraries in one file here, which the kernel gives no process with another root. Without this file, dyld
+ * takes the libraries of the RAM disk, which the converter put into /usr/local/lib. */
+#define CACHE SYSTEM "/System/Library/Caches/com.apple.dyld"
 
 static void halt(const char *result, int code)
 {
@@ -41,20 +45,17 @@ static int run(char *const arguments[], const char *root)
         printf("PACKAGES cannot run %s errno=%d\n", arguments[0], errno);
         _exit(127);
     }
-    if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status))
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) {
+        printf("PACKAGES %s ended with %x\n", arguments[0], status);
         return -1;
+    }
     return WEXITSTATUS(status);
 }
 
 int main(void)
 {
-    /* The scripts of packages use these. A folder is there, but the devices only come with a normal start. */
-    static const struct {
-        const char *path;
-        int major, minor;
-    } devices[] = {
-        {SYSTEM "/dev/null", 3, 2}, {SYSTEM "/dev/zero", 3, 3}, {SYSTEM "/dev/random", 8, 0},
-        {SYSTEM "/dev/urandom", 8, 1}};
+    /* The first is for the scripts of packages. The second hides what is in that folder. */
+    static const char *const devices[] = {SYSTEM "/dev", CACHE};
     const unsigned count = sizeof(devices) / sizeof(devices[0]);
     struct stat info;
     unsigned i;
@@ -74,16 +75,13 @@ int main(void)
     if (result)
         halt("FAILED: data volume", result);
 
-    for (i = 0; i < count; i++) {
-        unlink(devices[i].path);
-        if (mknod(devices[i].path, S_IFCHR | 0666, makedev(devices[i].major, devices[i].minor)) ||
-            chmod(devices[i].path, 0666))
-            printf("PACKAGES no %s errno=%d\n", devices[i].path, errno);
-    }
+    for (i = 0; i < count; i++)
+        if (mount("devfs", devices[i], 0, "devfs"))
+            printf("PACKAGES no %s errno=%d\n", devices[i], errno);
     char *const install[] = {"/bin/bash", SCRIPT, 0};
     result = run(install, SYSTEM);
     for (i = 0; i < count; i++)
-        unlink(devices[i].path);
+        unmount(devices[i], 0);
     sync();
     errno = 0;
     if (unmount(DATA, 0) || unmount(SYSTEM, 0))
