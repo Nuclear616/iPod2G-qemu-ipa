@@ -7,7 +7,11 @@
 
 #include "LightTouchEngine.h"
 #include "NANDArchive.h"
+#include "PairingHost.h"
 #include "QEMUBridge.h"
+#ifdef __OBJC__
+#include "HelperLauncher.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -34,6 +38,8 @@ typedef enum {
 } qemu_ios_jit_status;
 
 qemu_ios_jit_status qemu_ios_jit_check(void);
+/* Whether the app was signed in a way that lets a debugger attach to it, with the entitlement get-task-allow */
+bool qemu_ios_jit_is_allowed(void);
 /*
  * Gets the memory that the emulators need. From then on, JIT is ready for as long as the app runs, even without the
  * debugger. If one is attached that does not know what the app asks of it, the app ends here.

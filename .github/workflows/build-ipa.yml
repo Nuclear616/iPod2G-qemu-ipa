@@ -8,6 +8,7 @@ on:
       - "engine/**"
       - "!engine/lighttouch/test/**"
       - "guest/**"
+      - "JITHelper/**"
       - "project.yml"
       - ".github/scripts/build-*.sh"
       - ".github/workflows/build-angle.yml"
@@ -65,6 +66,21 @@ jobs:
           sparse-checkout: |
             Packages
             LightTouchMac/Resources
+          submodules: false
+
+      # What enables JIT. See JITHelper and Sources/PairingHost.m.
+      - name: Checkout StikJIT
+        uses: actions/checkout@v4
+        with:
+          repository: StikDebug/StikJIT
+          # 2.0.1, with a newer idevice
+          ref: a9ccad90c7a8cb547f77ff338890e6633a65ac43
+          path: upstream-stikjit
+          sparse-checkout: |
+            Sources
+            Scripts
+            idevice
+            iokit
           submodules: false
 
       - name: Download the LightTouch engine
@@ -164,6 +180,8 @@ jobs:
           python guest/make-tools.py build/guest/guest-tools.json build/lighttouch-guest-tools/*
           cp build/lighttouch/COPYING.LightTouchEngine build/guest/
           tail -n +1 build/angle/licenses/* > build/guest/LICENSE.ANGLE
+          cp upstream-stikjit/LICENSE build/guest/LICENSE.StikJIT
+          cp JITHelper/LICENSE.idevice build/guest/
           chmod 755 build/lighttouch/LightTouchEngine.framework/LightTouchEngine build/angle/ANGLE.framework/ANGLE
           bash engine/make-spares.sh build/lighttouch/LightTouchEngine.framework 5 build/spares
           bash engine/make-spares.sh build/ipod-engine/IPodEngine.framework 3 build/spares
@@ -251,9 +269,22 @@ jobs:
             Frameworks/LightTouchEngine5.framework/LightTouchEngine5 Frameworks/IPodEngine3.framework/IPodEngine3; do
             test -s "$(dirname "$APP")/$file" || { echo "missing $file" >&2; exit 1; }
           done
-          du -sh "$(dirname "$APP")"
+          # The helper that enables JIT: iOS finds it by these.
+          HELPER="$(dirname "$APP")/PlugIns/JITHelper.appex"
+          xcrun lipo "$HELPER/JITHelper" -verify_arch arm64
+          for file in universal.js ../../LICENSE.StikJIT ../../LICENSE.idevice; do
+            test -s "$HELPER/$file" || { echo "missing $file" >&2; exit 1; }
+          done
+          test "$(plutil -extract CFBundleIdentifier raw "$HELPER/Info.plist")" = \
+            "$(plutil -extract CFBundleIdentifier raw "$(dirname "$APP")/Info.plist").jithelper"
+          test "$(plutil -extract CFBundleShortVersionString raw "$HELPER/Info.plist")" = \
+            "$(plutil -extract CFBundleShortVersionString raw "$(dirname "$APP")/Info.plist")"
+          test "$(plutil -extract NSExtension.NSExtensionPrincipalClass raw "$HELPER/Info.plist")" = HelperHandler
+          xcrun otool -ov "$HELPER/JITHelper" | grep -q "name .*HelperHandler"
+          du -sh "$HELPER" "$APP" "$(dirname "$APP")"
           test "$(plutil -extract CFBundleDisplayName raw "$(dirname "$APP")/Info.plist")" = "iOS QEMU"
-          for key in CFBundleVersion CFBundleShortVersionString UIFileSharingEnabled UILaunchScreen; do
+          for key in CFBundleVersion CFBundleShortVersionString UIFileSharingEnabled UILaunchScreen NSBonjourServices \
+            BGTaskSchedulerPermittedIdentifiers LSApplicationQueriesSchemes CFBundleURLTypes NSLocalNetworkUsageDescription; do
             plutil -extract "$key" xml1 -o - "$(dirname "$APP")/Info.plist" > /dev/null || { echo "missing $key" >&2; exit 1; }
           done
 

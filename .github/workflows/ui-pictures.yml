@@ -5,6 +5,8 @@ on:
     branches: ["claude/**"]
     paths:
       - "Sources/*.swift"
+      - "Sources/HelperLauncher.*"
+      - "JITHelper/**"
       - "engine/lighttouch/converter-patches/**"
       - "test/ui/**"
       - ".github/workflows/ui-pictures.yml"
@@ -34,6 +36,16 @@ jobs:
           sparse-checkout: |
             Packages
             LightTouchMac/Resources
+          submodules: false
+
+      # Only for its script. The library in it is for real devices.
+      - name: Checkout StikJIT
+        uses: actions/checkout@v4
+        with:
+          repository: StikDebug/StikJIT
+          ref: a9ccad90c7a8cb547f77ff338890e6633a65ac43
+          path: upstream-stikjit
+          sparse-checkout: Scripts
           submodules: false
 
       - name: Generate the Xcode project
@@ -73,7 +85,19 @@ jobs:
           path: build/DerivedData
           key: ${{ steps.compiled.outputs.cache-primary-key }}
 
+      - name: Start the JIT helper
+        run: |
+          device="$(xcrun simctl create HelperTest "iPhone 16")"
+          xcrun simctl bootstatus "$device" -b > /dev/null
+          xcrun simctl install "$device" build/DerivedData/Build/Products/Release-iphonesimulator/UITest.app
+          SIMCTL_CHILD_UI_TEST_HELPER=1 xcrun simctl launch --console-pty --terminate-running-process "$device" test.ui \
+            > build/helper.log 2>&1 || true
+          xcrun simctl delete "$device"
+          grep -a "HELPER_TEST" build/helper.log || true
+          grep -aq "HELPER_TEST passed" build/helper.log || { tail -n 60 build/helper.log; exit 1; }
+
       - name: Take the pictures
+        if: always()
         run: bash test/ui/pictures.sh build/DerivedData/Build/Products/Release-iphonesimulator/UITest.app build/pictures
 
       # Only up to where a device would have to start, so none from version 4 on.

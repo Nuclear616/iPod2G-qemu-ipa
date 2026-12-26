@@ -37,7 +37,7 @@ struct SettingsPage: View {
                     settingsRow("iOS QEMU", value: version)
                     settingsRow("Emulator and setup", value: "Light Touch by Sam Henri Gold")
                     settingsRow("iPhone OS 2.1.1", value: "qemu-ios by Martijn de Vos")
-                    settingsRow("JIT", value: "StikDebug")
+                    settingsRow("JIT", value: "StikJIT by StikDebug, idevice by Jackson Coxson")
                     note("Both emulators are versions of QEMU, under the GNU General Public License. The source of this app is on GitHub, in Nuclear616/iPod2G-qemu-ipa.")
                 }.padding(16).background(ClassicPanel())
             }.padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 24)

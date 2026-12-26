@@ -25,6 +25,9 @@ print([d["udid"] for system in sorted(devices) if ".iOS-" in system for d in dev
     xcrun simctl status_bar "$device" override --time 9:41 || true
     xcrun simctl install "$device" "$APP"
     picture "$kind-1-empty" "$device"
+    picture "$kind-8-jit" "$device" -jit 1 -jitMethod builtIn
+    picture "$kind-9-jit-pair" "$device" -jit 1 -jitMethod builtIn -canPair 1
+    picture "$kind-10-jit-stikdebug" "$device" -jit 1 -jitMethod stikDebug
     files="$(xcrun simctl get_app_container "$device" test.ui data)/Documents"
     for id in n81ap-10B500 n90ap-10B329 k48ap-7B500; do
         mkdir -p "$files/Devices/$id/base"

@@ -21,6 +21,7 @@ targets:
     dependencies:
       - package: FirmwareKit
       - package: HostRuntime
+      - target: JITHelper
       # Both have QEMU in them. The app loads them when it needs them, see Sources/EngineLibrary.h.
       - framework: build/lighttouch/LightTouchEngine.framework
         embed: true
@@ -71,23 +72,72 @@ targets:
         UILaunchScreen: {}
         # The app draws its own controls, which do not go with the look of iOS 26.
         UIDesignRequiresCompatibility: true
+        # The rest is for the built-in JIT: what it looks for on the network, and what it offers there to pair,
+        NSBonjourServices: [_remotepairing._tcp, _remotepairing-pairable-host._tcp]
+        # to go on in the background while the user pairs. The second one is for tools like SideStore, which add to the
+        # ID of the app, but not here.
+        BGTaskSchedulerPermittedIdentifiers: [com.nuclear616.ipod2gqemu.pairing.*, com.nuclear616.ipod2gqemu.*]
+        # and to go to LocalDevVPN and back.
+        LSApplicationQueriesSchemes: [localdevvpn]
+        CFBundleURLTypes:
+          - CFBundleURLName: com.nuclear616.ipod2gqemu
+            CFBundleURLSchemes: [iosqemu]
     settings:
       base:
         # From before the app was renamed. With another one, iOS would take it for a new app, without its files.
         PRODUCT_BUNDLE_IDENTIFIER: com.nuclear616.ipod2gqemu
         PRODUCT_NAME: iPod2GQEMU
         SWIFT_VERSION: "5.9"
-        MARKETING_VERSION: "0.8.0"
-        CURRENT_PROJECT_VERSION: "14"
+        MARKETING_VERSION: "0.9.0"
+        CURRENT_PROJECT_VERSION: "15"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/QEMURuntime.h
-        OTHER_LDFLAGS: -lz
+        # idevice pairs the device with the app, see Sources/PairingHost.m. It comes with StikJIT.
+        HEADER_SEARCH_PATHS: $(SRCROOT)/upstream-stikjit/idevice
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/upstream-stikjit/idevice
+        OTHER_LDFLAGS: -lz -Wl,-hidden-lidevice_ffi
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: iOS QEMU
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         INFOPLIST_KEY_UIRequiresFullScreen: YES
         # iOS asks for this as soon as the guest uses a DNS server on the local network.
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: The emulated device uses your network for its Wi-Fi connection.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: The emulated device uses your network for its Wi-Fi connection, and the app finds the developer services of this device there to enable JIT.
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: NO
+  # Enables JIT for the app, which cannot do that itself. It has the sources of StikJIT in it, from
+  # .github/workflows/build-ipa.yml.
+  JITHelper:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources:
+      - path: JITHelper
+        excludes: [LICENSE.idevice]
+      - path: Sources/JITRequest.swift
+      - path: upstream-stikjit/Sources
+      - path: upstream-stikjit/Scripts/universal.js
+        buildPhase: resources
+    dependencies:
+      - sdk: JavaScriptCore.framework
+      - sdk: Network.framework
+      - sdk: Security.framework
+      - sdk: CFNetwork.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: IOKit.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nuclear616.ipod2gqemu.jithelper
+        PRODUCT_NAME: JITHelper
+        INFOPLIST_FILE: JITHelper/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        # The app's
+        MARKETING_VERSION: "0.9.0"
+        CURRENT_PROJECT_VERSION: "15"
+        SWIFT_VERSION: "5.0"
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/upstream-stikjit/idevice $(SRCROOT)/upstream-stikjit/iokit
+        HEADER_SEARCH_PATHS: $(SRCROOT)/upstream-stikjit/idevice $(SRCROOT)/upstream-stikjit/iokit
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/upstream-stikjit/idevice
+        OTHER_LDFLAGS: -Wl,-hidden-lidevice_ffi
+        TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO

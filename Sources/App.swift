@@ -4,12 +4,14 @@ import SwiftUI
 struct EmulatorApp: App {
     @StateObject private var fileStore = QEMUFileStore()
     @StateObject private var library = DeviceLibrary()
+    @StateObject private var builtInJIT = BuiltInJIT.shared
 
     var body: some Scene {
         WindowGroup {
             ClassicRootView()
                 .environmentObject(fileStore)
                 .environmentObject(library)
+                .environmentObject(builtInJIT)
                 .preferredColorScheme(.dark)
         }
     }
@@ -235,6 +237,15 @@ extension View {
     func note(_ text: String) -> some View {
         Text(text).font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// One of the things to do, in their order
+    func step(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 9) {
+            Text("\(number)").font(.system(size: 13, weight: .heavy)).foregroundStyle(.orange)
+            Text(text).font(.system(size: 12)).foregroundStyle(.white.opacity(0.8))
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     func settingsRow(_ title: String, value: String) -> some View {

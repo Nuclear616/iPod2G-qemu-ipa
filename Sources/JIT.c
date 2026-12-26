@@ -23,13 +23,23 @@ static pthread_mutex_t code_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *code_executable, *code_writable;
 static bool code_is_taken;
 
-static bool jit_enabled(void) {
-    enum { OPERATION_STATUS = 0, FLAG_DEBUGGED = 0x10000000 };
+/* What the kernel knows about how this process was signed, and what happened to it */
+static bool has_flag(uint32_t flag) {
+    enum { OPERATION_STATUS = 0 };
     typedef int (*csops_fn)(pid_t, unsigned int, void *, size_t);
     csops_fn csops = (csops_fn)dlsym(RTLD_DEFAULT, "csops");
     uint32_t flags = 0;
-    return csops && csops(getpid(), OPERATION_STATUS, &flags, sizeof(flags)) == 0 &&
-           (flags & FLAG_DEBUGGED) != 0;
+    return csops && csops(getpid(), OPERATION_STATUS, &flags, sizeof(flags)) == 0 && (flags & flag) != 0;
+}
+
+static bool jit_enabled(void) {
+    enum { FLAG_DEBUGGED = 0x10000000 };
+    return has_flag(FLAG_DEBUGGED);
+}
+
+bool qemu_ios_jit_is_allowed(void) {
+    enum { FLAG_GET_TASK_ALLOW = 0x4 };
+    return has_flag(FLAG_GET_TASK_ALLOW);
 }
 
 static bool debugger_attached(void) {
@@ -73,7 +83,7 @@ qemu_ios_jit_status qemu_ios_jit_check(void) {
 }
 
 /*
- * StikJIT's "universal" script handles these breakpoints. It prepares the given
+ * StikJIT's "universal" script handles these breakpoints, in StikDebug and in our JITHelper. It prepares the given
  * region for execution and returns its address, or detaches from the app.
  */
 __attribute__((naked, noinline, optnone))

@@ -14,14 +14,16 @@ targets:
     platform: iOS
     sources:
       - path: ../../Sources
-        excludes: [QEMURuntime.c, JIT.c]
+        excludes: [QEMURuntime.c, JIT.c, PairingHost.m]
       - path: stubs.c
       - path: Setup.swift
+      - path: Helper.swift
       - path: machines.json
         buildPhase: resources
     dependencies:
       - package: FirmwareKit
       - package: HostRuntime
+      - target: JITHelper
     info:
       path: ../../build/ui/Info.plist
       properties:
@@ -29,6 +31,7 @@ targets:
         UILaunchScreen: {}
         UIDesignRequiresCompatibility: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        LSApplicationQueriesSchemes: [localdevvpn]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: test.ui
@@ -38,4 +41,28 @@ targets:
         OTHER_LDFLAGS: -lz
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGNING_ALLOWED: NO
+  # The real helper, but with StikJIT.swift here in place of StikJIT
+  JITHelper:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ../../JITHelper
+        excludes: [LICENSE.idevice]
+      - path: ../../Sources/JITRequest.swift
+      - path: StikJIT.swift
+      - path: ../../upstream-stikjit/Scripts/universal.js
+        buildPhase: resources
+    dependencies:
+      - sdk: JavaScriptCore.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: test.ui.jithelper
+        PRODUCT_NAME: JITHelper
+        INFOPLIST_FILE: ../../JITHelper/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: "0.6.3"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGNING_ALLOWED: NO

@@ -6,5 +6,6 @@ __pycache__/
 .DS_Store
 upstream-lighttouch/
 upstream-lighttouchmac/
+upstream-stikjit/
 engine/lighttouch/test/.build/
 engine/lighttouch/test/Package.resolved

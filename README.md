@@ -7,16 +7,24 @@ An iOS app that emulates the iPod touch 2G (N72AP) and other old iPhones, iPods 
 
 The iOS workflow builds two ARM system emulators and puts them into an unsigned IPA. The app gets the firmware files, sets devices up, and starts and stops them.
 
-The app gets 128 MB of memory for the code that the emulators generate, and all of them use it, one after the other. On iOS 26 and later, the app prepares it through StikJIT's universal breakpoint protocol (`Sources/JIT.c`). The guest has been seen running to its home screen and into Safari on an iPhone; everything else has been tested with the headless Linux build.
+The app gets 128 MB of memory for the code that the emulators generate, and all of them use it, one after the other. On iOS 26 and later, the debugger has to prepare it, which the app asks for through StikJIT's universal breakpoint protocol (`Sources/JIT.c`). The guest has been seen running to its home screen and into Safari on an iPhone; everything else has been tested with the headless Linux build.
 
-## Using StikJIT
+## Enabling JIT
 
-1. Install the IPA in a way that preserves `get-task-allow`, for example with SideStore.
-2. Tap **Enable** on the Home page. This opens StikDebug, which has to be installed and set up, with the **universal** script. SideStore's own JIT option works too; select the universal script there on iOS 26+.
-3. Return to the app right away. The Home page should show JIT as ready after a second or two.
-4. Tap **Start** next to one of your iOS versions. The **iOS Versions** page has all that you can get.
+The emulators need JIT, which iOS only allows to apps that a debugger has attached to. The app has to be installed in a way that preserves `get-task-allow`, for example with SideStore. The gear next to **JIT** on the Home page chooses who does it.
 
-The app gets the memory as soon as it sees the debugger, which does not stay for long. After that, JIT is on until the app gets closed, so it can set up and start as many devices as you like. If no debugger is attached or does not run the universal script, the app cannot safely execute translated code. The app does not contain StikDebug itself: a process stands still while a debugger attaches to it, so an app cannot do this for itself.
+**Built in** needs iOS 17.4 or later:
+
+1. When you install the app, keep its app extensions if the tool asks.
+2. Pair the device, once. On iOS 27 and later, tap **Pair this iPhone**, go to Settings → Privacy & Security → Developer Mode, tap **Pair with iOS QEMU**, and enter the code. Before iOS 27, choose a remote pairing file (RPPairing), as StikDebug uses it, or make one on a computer with [idevice_pair](https://github.com/jkcoxson/idevice_pair).
+3. Turn on [LocalDevVPN](https://apps.apple.com/app/localdevvpn/id6755608044), which lets apps reach the device that they run on.
+4. Tap **Enable**. The first time, this downloads Apple's developer files from [doronz88/DeveloperDiskImage](https://github.com/doronz88/DeveloperDiskImage) and installs them, which lasts until the device restarts.
+
+**StikDebug** is a separate app, which **Enable** opens with the **universal** script. Return to this app right away. SideStore's own JIT option works too.
+
+Either way, the app gets the memory for its code as soon as it sees the debugger. After that, JIT is on until the app gets closed, so it can set up and start as many devices as you like.
+
+A process stands still while a debugger attaches to it, so an app cannot do this for itself. That is why the built-in way has a second process, the app extension in `JITHelper`. It contains [StikJIT](https://github.com/StikDebug/StikJIT) (MPL 2.0) with [idevice](https://github.com/jkcoxson/idevice) (MIT). `Sources/BuiltInJIT.swift` starts it with the ID of the app's process and the pairing file, and `Sources/PairingHost.m` pairs the device. If it does not work, `StikJIT/log.txt` in the app's folder in Files says what happened. The pairing file next to it is secret.
 
 ## Display and input
 
@@ -79,10 +87,11 @@ Common firmware images have the DNS service turned off, so the app turns it back
 
 ## Build workflow
 
-The **Build IPA with iOS QEMU Runtime** workflow compiles the two emulators and their iOS dependencies, puts them into the app as frameworks, and packages an unsigned IPA. **Take pictures of the app** builds the same pages for the simulator, with `test/ui` in place of the emulators, and takes pictures of them.
+The **Build IPA with iOS QEMU Runtime** workflow compiles the two emulators and their iOS dependencies, puts them into the app as frameworks, and packages an unsigned IPA. **Take pictures of the app** builds the same pages for the simulator, with `test/ui` in place of the emulators, and takes pictures of them. It also starts the JIT helper there, with a debugger that only pretends.
 
 ## Current limitations
 
+- The built-in JIT is new, and has not been tried on a device yet.
 - Storage, secure connections, Cydia and the other iOS versions have been tested with the headless Linux build, not on a device yet.
 - Devices from before version 0.7 of the app have to be set up again for Cydia and the current certificates.
 - iOS 7 is new and only 7.1.2 has been tested. Its first start takes a few minutes, and it reacts slowly for the first two or three minutes after every start, while it does its own work in the background. Its Bluetooth is off.

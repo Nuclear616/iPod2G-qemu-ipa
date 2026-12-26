@@ -71,14 +71,14 @@ final class QEMUFileStore: ObservableObject {
     var jitDescription: String {
         switch jitStatus {
         case QEMU_IOS_JIT_READY: return "JIT is on until you close the app"
-        case QEMU_IOS_JIT_HELPER_ATTACHED: return "StikDebug is there. Getting JIT ready…"
-        case QEMU_IOS_JIT_HELPER_DETACHED: return "StikDebug left before JIT was ready. Tap Enable, then come straight back here."
+        case QEMU_IOS_JIT_HELPER_ATTACHED: return "The debugger is there. Getting JIT ready…"
+        case QEMU_IOS_JIT_HELPER_DETACHED: return "The debugger left before JIT was ready. Tap Enable again, and with StikDebug, come straight back here."
         case _ where jitEndedTheApp:
-            return "Getting JIT ready closed the app the last time. Use the button here, so that StikDebug runs its script “universal”."
+            return "Getting JIT ready closed the app the last time. With StikDebug, use the button here, so that it runs its script “universal”."
         case QEMU_IOS_JIT_REFUSED: return "iOS refused executable memory; enable JIT again"
         default:
-            return isMissingStikDebug ? "StikDebug is not installed. Install it, or enable JIT in SideStore."
-                : "Tap Enable, or use SideStore, then return here"
+            return isMissingStikDebug ? "StikDebug is not installed. Install it, or change to Built in in the JIT settings."
+                : "Tap Enable next to JIT on the Home page"
         }
     }
 
@@ -126,8 +126,7 @@ final class QEMUFileStore: ObservableObject {
         debuggerSightings = 0
     }
 
-    /// Asks StikDebug to attach to this running app. An app cannot do that to
-    /// itself, since a process stands still while a debugger attaches to it.
+    /// Asks StikDebug to attach to this running app, for those who prefer it to BuiltInJIT.
     func enableJIT() {
         // The second one is what older versions of StikDebug respond to.
         openEnableJIT(schemes: ["stikdebug", "stikjit"])

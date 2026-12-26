@@ -6,6 +6,9 @@ struct HomePage: View {
     let browse: () -> Void
     @EnvironmentObject private var fileStore: QEMUFileStore
     @EnvironmentObject private var library: DeviceLibrary
+    @EnvironmentObject private var builtInJIT: BuiltInJIT
+    /// Can be shown with the launch argument -jit 1, for test/ui.
+    @State private var showsJIT = UserDefaults.standard.bool(forKey: "jit")
 
     private var releases: [Release] {
         Release.all.filter {
@@ -53,23 +56,42 @@ struct HomePage: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(fileStore.jitAvailable ? "Ready to start" : "Needed to start a device")
                         .font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
-                    note(fileStore.jitDescription)
+                    note(jitDescription)
                 }
                 Spacer(minLength: 4)
                 if !fileStore.jitAvailable {
-                    Button("Enable") { fileStore.enableJIT() }
-                        .font(.system(size: 13, weight: .bold))
-                        .buttonStyle(.borderedProminent).controlSize(.small).tint(.orange)
+                    if builtInJIT.stage == nil {
+                        Button("Enable", action: enableJIT)
+                            .font(.system(size: 13, weight: .bold))
+                            .buttonStyle(.borderedProminent).controlSize(.small).tint(.orange)
+                    } else {
+                        ProgressView()
+                    }
                 }
+                Button { showsJIT = true } label: {
+                    Image(systemName: "gearshape.fill").font(.system(size: 17)).foregroundStyle(.white.opacity(0.6))
+                        .frame(width: 30, height: 30).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel("JIT settings")
             }
         }.padding(16).background(ClassicPanel())
+        .sheet(isPresented: $showsJIT) { JITPage() }
     }
 
-    private func step(_ number: Int, _ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 9) {
-            Text("\(number)").font(.system(size: 13, weight: .heavy)).foregroundStyle(.orange)
-            Text(text).font(.system(size: 12)).foregroundStyle(.white.opacity(0.8))
-                .fixedSize(horizontal: false, vertical: true)
+    private var jitDescription: String {
+        if fileStore.jitStatus != QEMU_IOS_JIT_NOT_ENABLED || builtInJIT.method == .stikDebug {
+            return fileStore.jitDescription
+        }
+        return builtInJIT.stage?.text ?? builtInJIT.problem
+            ?? (builtInJIT.isPaired ? "Turn LocalDevVPN on, then tap Enable" : "Tap Enable to set it up")
+    }
+
+    private func enableJIT() {
+        if builtInJIT.method == .stikDebug {
+            fileStore.enableJIT()
+        } else if builtInJIT.isPaired {
+            builtInJIT.enable()
+        } else {
+            showsJIT = true
         }
     }
 }
