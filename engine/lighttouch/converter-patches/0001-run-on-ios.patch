@@ -1,0 +1,304 @@
+--- a/Packages/FirmwareKit/Package.resolved
++++ b/Packages/FirmwareKit/Package.resolved
+@@ -1,5 +1,5 @@
+ {
+-  "originHash" : "2289f211608fd49a1d94ca24fd2a7aa0cc31e54b48493dfe3cdc3c198ec4e3d0",
++  "originHash" : "2a47747d428e1704d8967ce301fe867e080979fef894d7e9ba53c712a80e2463",
+   "pins" : [
+     {
+       "identity" : "swift-argument-parser",
+@@ -38,15 +38,6 @@
+       }
+     },
+     {
+-      "identity" : "swift-subprocess",
+-      "kind" : "remoteSourceControl",
+-      "location" : "https://github.com/swiftlang/swift-subprocess.git",
+-      "state" : {
+-        "revision" : "dbe21bd7dfd4ffef8c32588918542a8abfa1b54c",
+-        "version" : "1.0.2"
+-      }
+-    },
+-    {
+       "identity" : "swift-syntax",
+       "kind" : "remoteSourceControl",
+       "location" : "https://github.com/swiftlang/swift-syntax.git",
+--- a/Packages/FirmwareKit/Package.swift
++++ b/Packages/FirmwareKit/Package.swift
+@@ -14,7 +14,7 @@
+ 
+ let package = Package(
+     name: "FirmwareKit",
+-    platforms: [.macOS(.v13)],
++    platforms: [.macOS(.v13), .iOS(.v17)],
+     products: [
+         .library(name: "FirmwareKit", targets: ["FirmwareKit"]),
+         .library(name: "FirmwareSchema", type: .static, targets: ["FirmwareSchema"]),
+@@ -25,7 +25,6 @@
+     dependencies: [
+         .package(path: "../HostRuntime"),
+         .package(path: "../ZipArchive"),
+-        .package(url: "https://github.com/swiftlang/swift-subprocess.git", exact: "1.0.2"),
+         .package(url: "https://github.com/mtgto/Unrar.swift.git", exact: "0.5.4"),
+         .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.8.2"),
+         .package(url: "https://github.com/apple/swift-binary-parsing.git", exact: "0.0.4"),
+@@ -49,7 +48,6 @@
+                 "CActivation", "CSQLiteDefense", "CFirmwareZlib", "FirmwareSchema",
+                 .product(name: "HostRuntime", package: "HostRuntime"),
+                 .product(name: "ZipArchive", package: "ZipArchive"),
+-                .product(name: "Subprocess", package: "swift-subprocess"),
+                 .product(
+                     name: "Unrar", package: "Unrar.swift",
+                     condition: .when(platforms: [.macOS, .linux])),
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/DiskImage/DiskImage.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/DiskImage/DiskImage.swift
+@@ -16,13 +16,6 @@
+ // FIRMWAREKIT_DISK_IMAGE=hdiutil|diskutil overrides the choice (tests, and a host where one misbehaves).
+ 
+ import Foundation
+-import Subprocess
+-
+-#if canImport(System)
+-    import System
+-#else
+-    import SystemPackage
+-#endif
+ 
+ public enum DiskImage {
+     public enum Backend: String, Sendable { case diskutil, hdiutil }
+@@ -270,26 +263,8 @@
+         return out
+     }
+ 
+-    /// (status, stdout then stderr), stdin closed. Suspends while the actual
+-    /// library owns and reaps the child; cancellation/spawn failure stay errors.
++    /// iOS has neither these tools nor a way to run them; nothing that the app does asks for one.
+     static func exec(_ argv: [String]) async throws -> (Int32, String) {
+-        let result = try await Subprocess.run(
+-            .path(FilePath(argv[0])),
+-            arguments: Arguments(Array(argv.dropFirst())),
+-            input: .none,
+-            output: .string(limit: 1 << 24),
+-            error: .string(limit: 1 << 24)
+-        )
+-        try Task.checkCancellation()
+-        let status: Int32 =
+-            switch result.terminationStatus {
+-            case .exited(let code): Int32(truncatingIfNeeded: code)
+-            #if os(Windows)
+-                default: -1
+-            #else
+-                case .signaled(let signal): -Int32(truncatingIfNeeded: signal)
+-            #endif
+-            }
+-        return (status, result.standardOutput + result.standardError)
++        throw FirmwareError(.internal, "\(argv[0]) cannot run here")
+     }
+ }
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72Recipe.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/N72/N72Recipe.swift
+@@ -515,6 +515,17 @@
+         }
+         report["activation"] = try SystemEdits.activate(v, log: c.log)
+         owners.append((0, SystemEdits.lockdownd))
++        // 2.x's lockdownd keeps an iPod at "Connect to iTunes" (its brick state) until a host sets the time. Seed what
++        // it saves then, for an app without a host.
++        if major < 3 {
++            let ark = "private/var/root/Library/Lockdown/data_ark.plist"
++            try SystemEdits.seedPlist(v, ark) {
++                $0["-BrickState"] = false
++                $0["-iTunesHasConnected"] = true
++                $0["-ActivationStateAcknowledged"] = true
++            }
++            owners.append((0, ark))
++        }
+         // mkpkg.seed: the loader and the seed package; it_boot loads the package's jobs (com.qemu.it-agent), so
+         // the baked copies it provides are removed. Owners after it, for only what is left.
+         // On 2.x and 3.0 the package carries only the GL front end's hook.
+@@ -548,6 +559,9 @@
+ 
+     /// One Fit for the iPod's baked guest tools: each proven with FitCheck.loads (sbdlicon only if the helpers have it).
+     static func guestToolsFit(_ fw: FitCheck.Firmware, helpers: URL) throws -> FitCheck.Fit {
++        if !FileManager.default.fileExists(atPath: helpers.appendingPathComponent("it_agent").path) {
++            return FitCheck.Fit("guest tools", fits: false, "this build of the converter has none")
++        }
+         var fits: [FitCheck.Fit] = []
+         for n in guestTools {
+             let u = helpers.appendingPathComponent(n)
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/NoProcess.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/NoProcess.swift
+@@ -0,0 +1,20 @@
++// iOS has no Process: an app cannot start programs. What needs one says so when it is asked to.
++
++#if os(iOS)
++    import Foundation
++
++    final class Process {
++        var executableURL: URL?
++        var arguments: [String]?
++        var environment: [String: String]?
++        var standardInput: Any?
++        var standardOutput: Any?
++        var standardError: Any?
++        let terminationStatus: Int32 = 1
++        let processIdentifier: Int32 = 0
++
++        func run() throws { throw CocoaError(.featureUnsupported) }
++        func waitUntilExit() {}
++        func terminate() {}
++    }
++#endif
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/Recipe/Preparer.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/Recipe/Preparer.swift
+@@ -153,6 +153,25 @@
+         var seconds: Double
+     }
+ 
++    /// One preparation boot for an app that cannot start a helper: the engine's arguments and when to end the boot.
++    public struct InProcessBoot: Sendable {
++        public var argv: [String], serial: URL
++        /// The boot ends as soon as the serial log has this text, or matches this pattern.
++        public var stop: String?, stopPattern: String?
++        public var timeout: Double
++    }
++    /// Whether the guest shut down by itself, its log had the text to stop at, and how long it took.
++    public struct InProcessResult: Sendable {
++        public var exited: Bool, marker: Bool, seconds: Double
++        public init(exited: Bool, marker: Bool, seconds: Double) {
++            self.exited = exited
++            self.marker = marker
++            self.seconds = seconds
++        }
++    }
++    /// Runs the preparation boots instead of the helper.
++    nonisolated(unsafe) public static var inProcess: (@Sendable (InProcessBoot) throws -> InProcessResult)?
++
+     static func esc(_ p: URL) -> String { p.path.replacingOccurrences(of: ",", with: ",,") }
+ 
+     /// One `LightTouchDevice` oneshot boot of `argv` (which routes -serial to `serial`). `powerdown`: the guest is asked
+@@ -174,6 +193,27 @@
+         log: (String) -> Void,
+         during: (@Sendable () throws -> Void)? = nil
+     ) throws -> (OneShot, String) {
++        if let inProcess {
++            final class Failure: @unchecked Sendable { var error: Error? }
++            let failure = Failure()
++            let finished = DispatchSemaphore(value: during == nil ? 1 : 0)
++            if let during {
++                Thread.detachNewThread {
++                    do { try during() } catch { failure.error = error }
++                    finished.signal()
++                }
++            }
++            let r = try inProcess(
++                .init(argv: argv, serial: serial, stop: stop, stopPattern: stopPattern, timeout: timeout)
++            )
++            finished.wait()
++            if let error = failure.error { throw error }
++            log(String(format: "one-shot: %@ after %.0f s", r.marker ? "marker" : r.exited ? "halted" : "timed out", r.seconds))
++            return (
++                OneShot(exited: r.exited, exitCode: 0, marker: r.marker, seconds: r.seconds),
++                (try? String(contentsOf: serial, encoding: .isoLatin1)) ?? ""
++            )
++        }
+         var config: [String: Any] = [
+             "boot": ["argv": argv, "environment": [String: String](), "machine": machine],
+             "serialLog": serial.path, "timeout": timeout
+--- a/Packages/FirmwareKit/Sources/FirmwareSchema/NoProcess.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareSchema/NoProcess.swift
+@@ -0,0 +1,20 @@
++// iOS has no Process: an app cannot start programs. What needs one says so when it is asked to.
++
++#if os(iOS)
++    import Foundation
++
++    final class Process {
++        var executableURL: URL?
++        var arguments: [String]?
++        var environment: [String: String]?
++        var standardInput: Any?
++        var standardOutput: Any?
++        var standardError: Any?
++        let terminationStatus: Int32 = 1
++        let processIdentifier: Int32 = 0
++
++        func run() throws { throw CocoaError(.featureUnsupported) }
++        func waitUntilExit() {}
++        func terminate() {}
++    }
++#endif
+--- a/Packages/HostRuntime/Package.swift
++++ b/Packages/HostRuntime/Package.swift
+@@ -3,7 +3,7 @@
+ 
+ let package = Package(
+     name: "HostRuntime",
+-    platforms: [.macOS(.v13)],
++    platforms: [.macOS(.v13), .iOS(.v17)],
+     products: [.library(name: "HostRuntime", type: .static, targets: ["HostRuntime"])],
+     targets: [.target(name: "HostRuntime"), .testTarget(name: "HostRuntimeTests", dependencies: ["HostRuntime"])]
+ )
+--- a/Packages/HostRuntime/Sources/HostRuntime/DeviceInfo.swift
++++ b/Packages/HostRuntime/Sources/HostRuntime/DeviceInfo.swift
+@@ -106,6 +106,8 @@
+     private static let lock = NSLock()
+     nonisolated(unsafe) private static var table: [Board: DeviceInfo]?
+     nonisolated(unsafe) private static var source: URL?
++    /// The machines were set outright, so no helper replaces them.
++    nonisolated(unsafe) private static var isSet = false
+ 
+     /// The helper to list from; set before the first lookup.
+     public static var helper: URL? {
+@@ -113,13 +115,16 @@
+         set {
+             lock.withLock {
+                 source = newValue
+-                table = nil
++                if !isSet { table = nil }
+             }
+         }
+     }
+ 
+     public static func set(_ machines: [DeviceInfo]) {
+-        lock.withLock { table = index(machines) }
++        lock.withLock {
++            table = index(machines)
++            isSet = true
++        }
+     }
+ 
+     /// One machine's facts; nil when the helper can't list them (no emulator library), or for a board it lacks.
+--- a/Packages/HostRuntime/Sources/HostRuntime/NoProcess.swift
++++ b/Packages/HostRuntime/Sources/HostRuntime/NoProcess.swift
+@@ -0,0 +1,20 @@
++// iOS has no Process: an app cannot start programs. What needs one says so when it is asked to.
++
++#if os(iOS)
++    import Foundation
++
++    final class Process {
++        var executableURL: URL?
++        var arguments: [String]?
++        var environment: [String: String]?
++        var standardInput: Any?
++        var standardOutput: Any?
++        var standardError: Any?
++        let terminationStatus: Int32 = 1
++        let processIdentifier: Int32 = 0
++
++        func run() throws { throw CocoaError(.featureUnsupported) }
++        func waitUntilExit() {}
++        func terminate() {}
++    }
++#endif
+--- a/Packages/ZipArchive/Package.swift
++++ b/Packages/ZipArchive/Package.swift
+@@ -5,7 +5,7 @@
+ 
+ let package = Package(
+     name: "ZipArchive",
+-    platforms: [.macOS(.v13)],
++    platforms: [.macOS(.v13), .iOS(.v17)],
+     products: [
+         .library(name: "ZipArchive", targets: ["ZipArchive"])
+     ],
