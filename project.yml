@@ -30,6 +30,11 @@ targets:
         embed: true
         link: false
         codeSign: false
+      # LightTouchEngine loads it for what the guest draws with OpenGL ES: from .github/scripts/build-angle.sh
+      - framework: build/angle/ANGLE.framework
+        embed: true
+        link: false
+        codeSign: false
       # For the later starts, as QEMU can only be initialized once: from engine/make-spares.sh
       - framework: build/spares/LightTouchEngine2.framework
         embed: true

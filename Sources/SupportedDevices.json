@@ -1070,7 +1070,10 @@
     "version": "7.0",
     "build": "11A4372q",
     "status": "runs",
-    "prerelease": "beta 1"
+    "prerelease": "beta 1",
+    "id": "n90ap-11A4372q",
+    "setup": "file",
+    "size": 1147045272
    },
    {
     "version": "7.0",
@@ -1105,27 +1108,42 @@
    {
     "version": "7.0",
     "build": "11A465",
-    "status": "runs"
+    "status": "runs",
+    "id": "n90ap-11A465",
+    "setup": "download",
+    "size": 1201795093
    },
    {
     "version": "7.0.2",
     "build": "11A501",
-    "status": "untested"
+    "status": "untested",
+    "id": "n90ap-11A501",
+    "setup": "download",
+    "size": 1202285197
    },
    {
     "version": "7.0.3",
     "build": "11B511",
-    "status": "runs"
+    "status": "runs",
+    "id": "n90ap-11B511",
+    "setup": "download",
+    "size": 1201639385
    },
    {
     "version": "7.0.4",
     "build": "11B554a",
-    "status": "untested"
+    "status": "untested",
+    "id": "n90ap-11B554a",
+    "setup": "download",
+    "size": 1201639929
    },
    {
     "version": "7.0.6",
     "build": "11B651",
-    "status": "runs"
+    "status": "runs",
+    "id": "n90ap-11B651",
+    "setup": "download",
+    "size": 1201645522
    },
    {
     "version": "7.1",
@@ -1154,17 +1172,26 @@
    {
     "version": "7.1",
     "build": "11D169",
-    "status": "runs"
+    "status": "runs",
+    "id": "n90ap-11D169",
+    "setup": "download",
+    "size": 1204820437
    },
    {
     "version": "7.1.1",
     "build": "11D201",
-    "status": "runs"
+    "status": "runs",
+    "id": "n90ap-11D201",
+    "setup": "download",
+    "size": 1204690621
    },
    {
     "version": "7.1.2",
     "build": "11D257",
-    "status": "runs"
+    "status": "runs",
+    "id": "n90ap-11D257",
+    "setup": "download",
+    "size": 1204958925
    }
   ]
  },

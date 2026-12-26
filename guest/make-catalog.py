@@ -3,8 +3,8 @@
 
 Usage: make-catalog.py <firmware-catalog.json> <output.json>
 
-Light Touch installs programs of its own in the guest, among others for its host's OpenGL.
-This app has none of them, so their options are off.
+Light Touch installs programs of its own in the guest. This app only has the one for OpenGL ES. iOS 7 cannot do
+without it. Older versions draw their home screen themselves, and do so with every version of the app.
 """
 import json
 import sys
@@ -26,6 +26,8 @@ def main(catalog_path, output_path):
             # A recipe refuses options that it does not know. It knows this one even where the catalog has none.
             if name in options or name == "guest_tools":
                 options[name] = value
+        if "ca_ogl" in options and int(entry["version"].split(".")[0]) >= 7:
+            options["ca_ogl"] = True
     with open(output_path, "w") as file:
         json.dump(catalog | {"entries": entries}, file, separators=(",", ":"), sort_keys=True)
 

@@ -41,7 +41,7 @@ enum LightTouchDevices {
         var sibling: URL?
         /// Has bootrom_240_4 for an iPod touch 2G.
         var bootroms: URL
-        /// Has it_keybag and it_keybag-armv6.
+        /// Has it_keybag and it_keybag-armv6, and the OpenGLES and gles-names.h of iOS 7.
         var guestTools: URL
         /// Has the jailbreakFiles(for:), to install Cydia, or Installer on version 1, which is older than Cydia.
         var jailbreak: URL?

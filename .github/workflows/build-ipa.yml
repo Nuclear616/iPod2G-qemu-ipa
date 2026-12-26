@@ -9,7 +9,8 @@ on:
       - "!engine/lighttouch/test/**"
       - "guest/**"
       - "project.yml"
-      - ".github/scripts/build-ios-*.sh"
+      - ".github/scripts/build-*.sh"
+      - ".github/workflows/build-angle.yml"
       - ".github/workflows/build-ipa.yml"
       - ".github/workflows/build-lighttouch-engine.yml"
   workflow_dispatch:
@@ -71,6 +72,12 @@ jobs:
         with:
           name: lighttouch-engine
           path: build
+
+      - name: Download ANGLE
+        uses: actions/download-artifact@v4
+        with:
+          name: angle-ios
+          path: build/angle
 
       - name: Download the LightTouch guest tools
         uses: actions/download-artifact@v4
@@ -153,9 +160,10 @@ jobs:
           python guest/make-cydia.py build/cydia-packages build/guest/cydia-3.tar build/guest/cydia-repair-1.tar
           cp "$(python -c 'import certifi; print(certifi.where())')" build/guest/cacert.pem
           python guest/make-catalog.py upstream-lighttouchmac/LightTouchMac/Resources/firmware-catalog.json build/guest/firmware-catalog.json
-          python guest/make-tools.py build/guest/guest-tools.json build/lighttouch-guest-tools/it_keybag*
+          python guest/make-tools.py build/guest/guest-tools.json build/lighttouch-guest-tools/*
           cp build/lighttouch/COPYING.LightTouchEngine build/guest/
-          chmod 755 build/lighttouch/LightTouchEngine.framework/LightTouchEngine
+          tail -n +1 build/angle/licenses/* > build/guest/LICENSE.ANGLE
+          chmod 755 build/lighttouch/LightTouchEngine.framework/LightTouchEngine build/angle/ANGLE.framework/ANGLE
           bash engine/make-spares.sh build/lighttouch/LightTouchEngine.framework 5 build/spares
           bash engine/make-spares.sh build/ipod-engine/IPodEngine.framework 3 build/spares
           bash engine/lighttouch/prepare-converter.sh upstream-lighttouchmac
@@ -222,6 +230,13 @@ jobs:
               grep -qw -- "_$name" build/symbols.txt || { echo "${engine%%:*} lacks $name" >&2; exit 1; }
             done
           done
+          # What the engine looks up in ANGLE
+          xcrun nm -gU "$(dirname "$APP")/Frameworks/ANGLE.framework/ANGLE" > build/angle-symbols.txt
+          grep -q "@rpath/ANGLE.framework" "$(dirname "$APP")/Frameworks/LightTouchEngine.framework/LightTouchEngine"
+          for name in EGL_GetPlatformDisplayEXT EGL_Initialize EGL_CreateContext EGL_MakeCurrent glDrawArrays glOrthof; do
+            grep -qw -- "_$name" build/angle-symbols.txt || { echo "ANGLE lacks $name" >&2; exit 1; }
+          done
+          python -c 'import json, sys; sys.exit(not {"OpenGLES", "gles-names.h", "it_keybag", "it_keybag-armv6"} <= set(json.load(open(sys.argv[1]))))' "$(dirname "$APP")/guest-tools.json"
           ls -l "$APP"
           test -s "$(dirname "$APP")/services-2.tar"
           test -s "$(dirname "$APP")/cydia-3.tar"
@@ -229,6 +244,7 @@ jobs:
           plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$(dirname "$APP")/Info.plist"
           for file in Assets.car cacert.pem firmware-catalog.json guest-tools.json SupportedDevices.json \
             Frameworks/LightTouchEngine.framework/LightTouchEngine Frameworks/LightTouchEngine.framework/Info.plist \
+            Frameworks/ANGLE.framework/ANGLE Frameworks/ANGLE.framework/Info.plist LICENSE.ANGLE \
             Frameworks/IPodEngine.framework/IPodEngine Frameworks/IPodEngine.framework/Info.plist \
             Frameworks/{LightTouchEngine{2..5},IPodEngine{2,3}}.framework/Info.plist \
             Frameworks/LightTouchEngine5.framework/LightTouchEngine5 Frameworks/IPodEngine3.framework/IPodEngine3; do

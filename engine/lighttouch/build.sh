@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the engine of LightTouch (samhenrigold/qemu-ios, GPL-2.0-or-later) as a framework for the app.
-# Usage: engine/lighttouch/build.sh <qemu-source-directory> <utm-source-directory> <output-directory>
+# Usage: engine/lighttouch/build.sh <qemu-source-directory> <utm-source-directory> <angle-directory> <output-directory>
 #
 # It is a library of its own, because it and the app's first engine are both QEMU and cannot be linked into one
 # program, and because the app loads another copy of it for each device that it starts.
@@ -9,8 +9,9 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 QEMU_SOURCE="$(cd "${1:?Pass the checked-out samhenrigold/qemu-ios source directory}" && pwd)"
 UTM_SOURCE="$(cd "${2:?Pass the checked-out UTM source directory}" && pwd)"
-mkdir -p "${3:?Pass an output directory}"
-OUTPUT="$(cd "$3" && pwd)"
+ANGLE="$(cd "${3:?Pass what .github/scripts/build-angle.sh made}" && pwd)"
+mkdir -p "${4:?Pass an output directory}"
+OUTPUT="$(cd "$4" && pwd)"
 NAME=LightTouchEngine
 MINIMUM=17.0
 JOBS="${NCPU:-4}"
@@ -69,7 +70,8 @@ BUILD="$QEMU_SOURCE/build"
 rm -rf "$BUILD"
 mkdir -p "$BUILD"
 cd "$BUILD"
-# The guest's OpenGL ES is off until the app has the guest's half of it.
+# What the guest draws with OpenGL ES goes to ANGLE, a framework of its own in the app. The OpenGLES framework of iOS
+# is off, as the engine can only draw with version 1 of OpenGL ES there.
 ../configure \
   --cross-prefix= \
   --cc="clang $TARGET" --cxx="clang++ $TARGET" --objcc="clang $TARGET" \
@@ -80,7 +82,7 @@ cd "$BUILD"
   --enable-system --enable-tcg --enable-pixman --enable-slirp --enable-nettle --enable-fdt=internal \
   --with-coroutine=ucontext \
   --disable-pie --disable-werror \
-  -Dltm_opengles=disabled \
+  -Dltm_opengles=disabled -Dltm_angle_only=true -Dltm_angle_prefix="$ANGLE" \
   --extra-cflags="-include sys/mount.h -I$DEPS/include" \
   --extra-ldflags="-L$DEPS/lib -lucontext -lcrypto"
 ninja -j"$JOBS" qemu-system-arm-unsigned

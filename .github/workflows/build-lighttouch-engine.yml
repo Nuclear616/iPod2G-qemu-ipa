@@ -1,6 +1,6 @@
 name: Build the LightTouch engine
 
-# build-ipa.yml runs this. Both jobs keep what they built until what goes into it changes.
+# build-ipa.yml runs this. All jobs keep what they built until what goes into it changes.
 on:
   workflow_call:
   workflow_dispatch:
@@ -9,7 +9,11 @@ permissions:
   contents: read
 
 jobs:
+  angle:
+    uses: ./.github/workflows/build-angle.yml
+
   build:
+    needs: angle
     runs-on: macos-15
     timeout-minutes: 120
     steps:
@@ -21,7 +25,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: build/lighttouch
-          key: lighttouch-engine-${{ hashFiles('engine/make-framework.sh', 'engine/lighttouch/build.sh', 'engine/lighttouch/patches/**', '.github/scripts/build-ios-sysroot.sh', '.github/workflows/build-lighttouch-engine.yml') }}
+          key: lighttouch-engine-${{ hashFiles('engine/make-framework.sh', 'engine/lighttouch/build.sh', 'engine/lighttouch/patches/**', '.github/scripts/build-ios-sysroot.sh', '.github/scripts/build-angle.sh', '.github/workflows/build-lighttouch-engine.yml') }}
 
       - name: Checkout the engine of LightTouch
         if: steps.engine.outputs.cache-hit != 'true'
@@ -31,6 +35,13 @@ jobs:
           ref: 5cf978107abc26e3a5cb60996b964c0ad39424ef
           path: upstream-lighttouch
           submodules: false
+
+      - name: Download ANGLE
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: angle-ios
+          path: build/angle
 
       - name: Checkout UTM iOS dependency build helpers
         if: steps.engine.outputs.cache-hit != 'true'
@@ -75,7 +86,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build
-          if ! bash engine/lighttouch/build.sh upstream-lighttouch upstream-utm build/lighttouch > build/lighttouch-build.log 2>&1; then
+          if ! bash engine/lighttouch/build.sh upstream-lighttouch upstream-utm build/angle build/lighttouch > build/lighttouch-build.log 2>&1; then
             grep -nE "error:|FAILED|ERROR|Undefined symbols" build/lighttouch-build.log | head -n 60 || true
             tail -n 120 build/lighttouch-build.log
             exit 1
@@ -107,7 +118,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # What runs once inside the guest.
+  # What runs inside the guest.
   guest-tools:
     runs-on: macos-15
     timeout-minutes: 20
@@ -120,7 +131,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/lighttouch-guest-tools
-          key: lighttouch-guest-tools-${{ hashFiles('engine/lighttouch/guest-tools.sh', '.github/workflows/build-lighttouch-engine.yml') }}
+          key: lighttouch-guest-tools-${{ hashFiles('engine/lighttouch/guest-*.sh', '.github/workflows/build-lighttouch-engine.yml') }}
 
       - name: Checkout the engine of LightTouch
         if: steps.tools.outputs.cache-hit != 'true'
@@ -129,7 +140,9 @@ jobs:
           repository: samhenrigold/qemu-ios
           ref: 5cf978107abc26e3a5cb60996b964c0ad39424ef
           path: upstream-lighttouch
-          sparse-checkout: contrib
+          sparse-checkout: |
+            contrib
+            include/hw/arm/guest-services
           submodules: false
 
       - name: Build the guest tools
@@ -137,6 +150,7 @@ jobs:
         run: |
           brew install ldid
           bash engine/lighttouch/guest-tools.sh upstream-lighttouch build/lighttouch-guest-tools
+          bash engine/lighttouch/guest-gl.sh upstream-lighttouch build/lighttouch-guest-tools
 
       - name: Upload the guest tools
         uses: actions/upload-artifact@v4

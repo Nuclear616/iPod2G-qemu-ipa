@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the OpenGL ES of the guest: the OpenGLES framework of LightTouch, which hands every call to the engine.
-# Usage: .github/scripts/build-guest-gl.sh <qemu-source-directory> <output-directory>
+# Usage: engine/lighttouch/guest-gl.sh <qemu-source-directory> <output-directory>
 #
 # LightTouch links it with the SDK of iPhone OS 3.1.3. Only the names of the functions that it calls matter, and
 # setting a device up checks that its system has all of them. So take the names from the SDK of today.

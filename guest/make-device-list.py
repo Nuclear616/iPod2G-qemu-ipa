@@ -34,7 +34,7 @@ def setup(entry):
     source = entry["source"]
     # The iPhone 5 needs programs in the guest that this app does not have. The other engine has the iPod's 2.1.1.
     if source["kind"] != "ipsw" or STATUS[entry["status"]] == "planned" or entry["board"] == "n42ap" \
-            or entry["id"] == "n72ap-5F138" or int(entry["version"].split(".")[0]) >= 7:  # 7 was not tried yet
+            or entry["id"] == "n72ap-5F138":
         return None
     # Only Apple itself may offer it for download. For others, the app asks for the file.
     host = urlsplit(source["url"]).hostname

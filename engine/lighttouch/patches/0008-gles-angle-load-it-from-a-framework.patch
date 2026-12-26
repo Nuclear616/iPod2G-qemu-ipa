@@ -1,0 +1,68 @@
+diff --git a/hw/arm/gles-host-angle.c.inc b/hw/arm/gles-host-angle.c.inc
+--- a/hw/arm/gles-host-angle.c.inc
++++ b/hw/arm/gles-host-angle.c.inc
+@@ -80,8 +80,19 @@
+ static const char *gles_angle_lib_err(void) { const char *e = dlerror(); return e ? e : "dlopen failed"; }
+ #endif
+ 
++/* An entry point of ANGLE. libEGL only hands its calls on to libGLESv2, which has eglInitialize as EGL_Initialize
++ * and so on. An app that ships libGLESv2 alone (EGL is NULL) uses those. */
++static void *gles_angle_entry(GLESAngleLib egl, GLESAngleLib gles, const char *name)
++{
++    if (strncmp(name, "egl", 3)) return gles_angle_lib_sym(gles, name);
++    if (egl) return gles_angle_lib_sym(egl, name);
++    g_autofree char *direct = g_strdup_printf("EGL_%s", name + 3);
++    return gles_angle_lib_sym(gles, direct);
++}
++
+ /* libEGL and libGLESv2 beside the emulator (@rpath on macOS, executable directory on Windows,
+- * rpath/$ORIGIN on Linux), else in GLES_ANGLE_DIR if configured; false if unavailable. */
++ * rpath/$ORIGIN on Linux), else in GLES_ANGLE_DIR if configured; false if unavailable.
++ * iOS has libGLESv2 as a framework of the app, named ANGLE. */
+ static bool gles_angle_load(void)
+ {
+     static int loaded = -1;
+@@ -104,6 +115,9 @@
+         "",
+     };
+     const char *egl_name = "libEGL.dll", *gles_name = "libGLESv2.dll";
++#elif defined(__APPLE__) && TARGET_OS_IPHONE
++    const char *dirs[] = { "@rpath/ANGLE.framework" };
++    const char *egl_name = NULL, *gles_name = "ANGLE";
+ #elif defined(__APPLE__)
+     const char *dirs[] = {
+         "@rpath",
+@@ -121,24 +135,24 @@
+     };
+     const char *egl_name = "libEGL.so", *gles_name = "libGLESv2.so";
+ #endif
+-    for (unsigned i = 0; i < G_N_ELEMENTS(dirs) && !(egl && gles); i++) {
++    for (unsigned i = 0; i < G_N_ELEMENTS(dirs) && !gles; i++) {
+         if (!dirs[i]) continue;
+-        g_autofree char *e = dirs[i][0] ? g_strdup_printf("%s/%s", dirs[i], egl_name) : g_strdup(egl_name);
+         g_autofree char *g = dirs[i][0] ? g_strdup_printf("%s/%s", dirs[i], gles_name) : g_strdup(gles_name);
+-        if (egl) gles_angle_lib_close(egl);
+-        if (gles) gles_angle_lib_close(gles);
+-        egl = gles_angle_lib_open(e);
+-        gles = egl ? gles_angle_lib_open(g) : NULL;
++        gles = gles_angle_lib_open(g);
++        if (gles && egl_name) {
++            g_autofree char *e = dirs[i][0] ? g_strdup_printf("%s/%s", dirs[i], egl_name) : g_strdup(egl_name);
++            egl = gles_angle_lib_open(e);
++        }
+     }
+-    loaded = egl && gles;
++    loaded = !!gles;
+ #define GLES_ANGLE_LOAD(name) \
+-    if (loaded && !(gles_angle_fn_##name = gles_angle_lib_sym(#name[0] == 'e' ? egl : gles, #name))) { \
++    if (loaded && !(gles_angle_fn_##name = gles_angle_entry(egl, gles, #name))) { \
+         fprintf(stderr, "[gles-angle] no %s in ANGLE\n", #name); \
+         loaded = 0; \
+     }
+     GLES_ANGLE_FUNCTIONS(GLES_ANGLE_LOAD)
+ #undef GLES_ANGLE_LOAD
+-    if (!loaded) fprintf(stderr, "[gles-angle] ANGLE is not available: %s\n", egl && gles ? "entry points" : gles_angle_lib_err());
++    if (!loaded) fprintf(stderr, "[gles-angle] ANGLE is not available: %s\n", gles ? "entry points" : gles_angle_lib_err());
+     return loaded;
+ }
+ 
