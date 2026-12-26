@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The icon of the app. Sources/Assets.xcassets has a picture of this, without transparency. iOS rounds the corners. -->
+  <defs>
+    <linearGradient id="base" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0.42" stop-color="#0561cf"/>
+      <stop offset="0.70" stop-color="#0866d6"/>
+      <stop offset="1" stop-color="#2690f8"/>
+    </linearGradient>
+    <linearGradient id="gloss" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="520">
+      <stop offset="0" stop-color="#8accff"/>
+      <stop offset="1" stop-color="#2a86ea"/>
+    </linearGradient>
+    <mask id="phone">
+      <rect x="292" y="84" width="440" height="860" rx="50" fill="#fff"/>
+      <rect x="320" y="247" width="384" height="528" fill="#000"/>
+      <rect x="460" y="162" width="104" height="30" rx="15" fill="#000"/>
+      <circle cx="512" cy="862" r="38" fill="#000"/>
+    </mask>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#base)"/>
+  <path d="M0 0H1024V436Q512 604 0 436Z" fill="url(#gloss)"/>
+  <rect width="1024" height="1024" fill="#fff" mask="url(#phone)"/>
+</svg>

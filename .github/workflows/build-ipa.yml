@@ -137,6 +137,15 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      # Most of the time goes into libraries that hardly ever change.
+      - name: Restore what was compiled before
+        id: compiled
+        uses: actions/cache/restore@v4
+        with:
+          path: build/DerivedData
+          key: app-compiled-${{ hashFiles('engine/lighttouch/converter-patches/**', 'project.yml') }}-${{ github.run_id }}
+          restore-keys: app-compiled-
+
       - name: Link the QEMU runtime into the iOS app
         shell: bash
         run: |
@@ -145,6 +154,7 @@ jobs:
           DEVELOPER_DIR="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)/Contents/Developer"
           export DEVELOPER_DIR
           xcodebuild -version
+          rm -rf build/DerivedData/Build/Products/Release-iphoneos/iPod2GQEMU.app
           if ! xcodebuild \
             -project iPod2GQEMU.xcodeproj \
             -scheme iPod2GQEMU \
@@ -153,13 +163,23 @@ jobs:
             -derivedDataPath build/DerivedData \
             -skipMacroValidation \
             -skipPackagePluginValidation \
+            ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             build > build/app-build.log 2>&1; then
-            grep -E "(error|ld|Undefined symbols)[: ]" build/app-build.log | sort -u | head -n 80
-            tail -n 40 build/app-build.log
+            grep -E -A6 "error: |^ld: |^Undefined symbols" build/app-build.log > build/app-errors.log || true
+            cut -c1-400 build/app-errors.log | head -n 250
+            tail -n 15 build/app-build.log | cut -c1-200
             exit 1
           fi
-          grep -E "Sources/[A-Za-z0-9]+\.swift:.*warning:" build/app-build.log | sort -u | head -n 30 || true
+          grep -E "/Sources/[A-Za-z0-9]+\.swift:[0-9:]* warning:" build/app-build.log > build/app-warnings.log || true
+          sort -u build/app-warnings.log | cut -c1-300
+
+      - name: Save what was compiled
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: build/DerivedData
+          key: ${{ steps.compiled.outputs.cache-primary-key }}
 
       - name: Check that the engine is in the app
         shell: bash
@@ -175,11 +195,13 @@ jobs:
           test -s "$(dirname "$APP")/services-2.tar"
           test -s "$(dirname "$APP")/cydia-3.tar"
           test -s "$(dirname "$APP")/cydia-repair-1.tar"
-          for file in cacert.pem firmware-catalog.json guest-tools.json SupportedDevices.json \
+          plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$(dirname "$APP")/Info.plist"
+          for file in Assets.car cacert.pem firmware-catalog.json guest-tools.json SupportedDevices.json \
             Frameworks/LightTouchEngine.framework/LightTouchEngine Frameworks/LightTouchEngine.framework/Info.plist; do
             test -s "$(dirname "$APP")/$file" || { echo "missing $file" >&2; exit 1; }
           done
           du -sh "$(dirname "$APP")"
+          test "$(plutil -extract CFBundleDisplayName raw "$(dirname "$APP")/Info.plist")" = "iOS QEMU"
           for key in CFBundleVersion CFBundleShortVersionString UIFileSharingEnabled UILaunchScreen; do
             plutil -extract "$key" xml1 -o - "$(dirname "$APP")/Info.plist" > /dev/null || { echo "missing $key" >&2; exit 1; }
           done
@@ -191,7 +213,7 @@ jobs:
           mkdir -p build/Payload
           cp -R "$APP" build/Payload/
           cd build
-          zip -r iPod2GQEMU-unsigned.ipa Payload
+          zip -r iOS-QEMU-unsigned.ipa Payload
 
       - name: Upload iOS QEMU runtime archive
         if: always()
@@ -208,7 +230,7 @@ jobs:
       - name: Upload runtime-enabled IPA
         uses: actions/upload-artifact@v4
         with:
-          name: iPod2GQEMU-runtime-unsigned-ipa
-          path: build/iPod2GQEMU-unsigned.ipa
+          name: iOS-QEMU-unsigned-ipa
+          path: build/iOS-QEMU-unsigned.ipa
           if-no-files-found: error
           retention-days: 14

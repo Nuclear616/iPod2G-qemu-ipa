@@ -14,6 +14,10 @@ enum LightTouchDevices {
     /// too large for a phone.
     private static func arguments(_ argv: [String]) -> [String] {
         var argv = argv
+        // Light Touch forwards the keyboard of a Mac. Here it would only make the iPad complain about it.
+        if let index = argv.firstIndex(where: { $0.hasPrefix("usb-kbd") }), index > 0, argv[index - 1] == "-device" {
+            argv.removeSubrange(index - 1 ... index)
+        }
         let cache = "split-wx=on,tb-size=128"
         if let index = argv.firstIndex(of: "-accel"), index + 1 < argv.count {
             argv[index + 1] += "," + cache
@@ -61,7 +65,9 @@ enum LightTouchDevices {
             -> (exited: Bool, sawStop: Bool)
     ) async throws {
         let manager = FileManager.default
-        let entry = try entry(source.id, in: source.catalog)
+        var entry = try entry(source.id, in: source.catalog)
+        // From version 5, the first start would lead through the setup assistant, which wants Apple's servers.
+        entry.recipe?.options["skip_setup"] = true
 
         // The converter looks for these where the app of Light Touch has them, next to its helper program. There is
         // no such program here, but it checks that the file exists.

@@ -25,7 +25,7 @@ NAMES = {
 # What Light Touch says about a version, and what the app calls it
 STATUS = {"available": "runs", "experimental": "runs", "untested": "untested", "coming_soon": "planned"}
 # These were set up and started with this app's files, see engine/lighttouch/test
-TRIED = {"n72ap-5H11a", "n18ap-7E18", "n88ap-7E18"}
+TRIED = {"n72ap-5H11a", "n18ap-7E18", "n88ap-7E18", "n45ap-4B1", "m68ap-1A543a", "k48ap-7B500"}
 
 
 def setup(entry):

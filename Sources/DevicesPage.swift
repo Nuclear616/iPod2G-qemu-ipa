@@ -167,7 +167,8 @@ struct DevicesPage: View {
                         .frame(width: 26)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(device.name).font(.system(size: 14, weight: .bold)).foregroundStyle(.white)
-                        Text(summary(of: versions)).font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
+                        Text(DeviceLibrary.canRun(board: device.board) ? summary(of: versions) : "Only runs on an iPad")
+                            .font(.system(size: 10)).foregroundStyle(.white.opacity(0.5))
                     }
                     Spacer()
                     Image(systemName: "chevron.down")
@@ -220,6 +221,7 @@ struct DevicesPage: View {
     @ViewBuilder
     private func action(for version: SupportedDevice.Version, of device: SupportedDevice) -> some View {
         if let id = version.id, let setup = version.setup {
+            let canRun = DeviceLibrary.canRun(board: device.board)
             if library.job?.id == id {
                 button("Cancel", color: .gray) { library.cancel() }
             } else if library.installed.contains(id) {
@@ -230,8 +232,8 @@ struct DevicesPage: View {
                 .buttonStyle(.plain).accessibilityLabel("Delete or erase \(version.name)")
                 .disabled(library.job != nil)
                 button("Start", color: .green) { library.start(id, board: device.board, store: fileStore) }
-                    .disabled(library.job != nil)
-            } else {
+                    .disabled(library.job != nil || !canRun)
+            } else if canRun {
                 button(setup == .download ? "Get" : "Open", color: .blue) {
                     if setup == .download {
                         library.setUp(version, from: nil, store: fileStore)

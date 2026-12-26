@@ -1,7 +1,7 @@
 made with the help of claude
-# iPod2G QEMU IPA
+# iOS QEMU
 
-An iOS app for experimenting with QEMU emulation of the iPod touch 2G (N72AP).
+An iOS app that emulates the iPod touch 2G (N72AP) and other old iPhones, iPods and iPads with QEMU.
 
 ## Current status
 

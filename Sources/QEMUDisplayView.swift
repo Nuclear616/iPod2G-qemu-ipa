@@ -31,6 +31,8 @@ final class GuestScreenView: UIView {
     private var shownSequence: UInt64 = 0
     private let engine: GuestEngine
     private var guestSize: CGSize
+    /// The iPad's panel is mounted on its side, with the top of the device at its left edge.
+    private let isTurned: Bool
     private let screenLayer = CALayer()
     /// The fingers that the guest knows of, at most as many as the engine can follow.
     private var fingers: [UITouch?]
@@ -38,6 +40,7 @@ final class GuestScreenView: UIView {
     init(engine: GuestEngine) {
         self.engine = engine
         guestSize = engine.panelSize
+        isTurned = guestSize.width > guestSize.height
         fingers = Array(repeating: nil, count: engine.fingers)
         super.init(frame: .zero)
         backgroundColor = .black
@@ -51,6 +54,7 @@ final class GuestScreenView: UIView {
         screenLayer.minificationFilter = .trilinear
         // A new picture must replace the old one at once, without a crossfade.
         screenLayer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull()]
+        if isTurned { screenLayer.setAffineTransform(CGAffineTransform(rotationAngle: .pi / 2)) }
         layer.addSublayer(screenLayer)
     }
 
@@ -80,14 +84,17 @@ final class GuestScreenView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        screenLayer.frame = guestRect
+        let rect = guestRect
+        screenLayer.position = CGPoint(x: rect.midX, y: rect.midY)
+        screenLayer.bounds.size = isTurned ? CGSize(width: rect.height, height: rect.width) : rect.size
     }
 
     /// The guest picture, centred and as large as fits without distortion.
     private var guestRect: CGRect {
         guard bounds.width > 0, bounds.height > 0 else { return .zero }
-        let scale = min(bounds.width / guestSize.width, bounds.height / guestSize.height)
-        let size = CGSize(width: guestSize.width * scale, height: guestSize.height * scale)
+        let upright = isTurned ? CGSize(width: guestSize.height, height: guestSize.width) : guestSize
+        let scale = min(bounds.width / upright.width, bounds.height / upright.height)
+        let size = CGSize(width: upright.width * scale, height: upright.height * scale)
         return CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
                       width: size.width, height: size.height)
     }
@@ -142,9 +149,9 @@ final class GuestScreenView: UIView {
         guard let touch = fingers[finger], rect.width > 0, rect.height > 0 else { return }
         let point = touch.location(in: self)
         // Drags may run past the edge of the panel.
-        engine.send(phase, finger: finger,
-                    x: min(max((point.x - rect.minX) / rect.width, 0), 1),
-                    y: min(max((point.y - rect.minY) / rect.height, 0), 1))
+        let x = min(max((point.x - rect.minX) / rect.width, 0), 1)
+        let y = min(max((point.y - rect.minY) / rect.height, 0), 1)
+        engine.send(phase, finger: finger, x: isTurned ? y : x, y: isTurned ? 1 - x : y)
     }
 }
 

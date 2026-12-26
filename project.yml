@@ -44,6 +44,7 @@ targets:
       Release: build/qemu-runtime/QEMURuntime.xcconfig
     settings:
       base:
+        # From before the app was renamed. With another one, iOS would take it for a new app, without its files.
         PRODUCT_BUNDLE_IDENTIFIER: com.nuclear616.ipod2gqemu
         PRODUCT_NAME: iPod2GQEMU
         SWIFT_VERSION: "5.9"
@@ -51,11 +52,12 @@ targets:
         CURRENT_PROJECT_VERSION: "6"
         SWIFT_OBJC_BRIDGING_HEADER: Sources/QEMURuntime.h
         TARGETED_DEVICE_FAMILY: "1,2"
-        INFOPLIST_KEY_CFBundleDisplayName: iPod QEMU
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: iOS QEMU
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         INFOPLIST_KEY_UIRequiresFullScreen: YES
         # iOS asks for this as soon as the guest uses a DNS server on the local network.
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: The emulated iPod uses your network for its Wi-Fi connection.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: The emulated device uses your network for its Wi-Fi connection.
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGNING_ALLOWED: NO

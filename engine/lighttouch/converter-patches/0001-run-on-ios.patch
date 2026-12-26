@@ -314,19 +314,21 @@
      static func esc(_ p: URL) -> String { p.path.replacingOccurrences(of: ",", with: ",,") }
  
      /// One `LightTouchDevice` oneshot boot of `argv` (which routes -serial to `serial`). `powerdown`: the guest is asked
-@@ -174,6 +192,27 @@
+@@ -174,6 +192,29 @@
          log: (String) -> Void,
          during: (@Sendable () throws -> Void)? = nil
      ) throws -> (OneShot, String) {
 +        if let inProcess {
 +            final class Failure: @unchecked Sendable { var error: Error? }
 +            let failure = Failure()
-+            let finished = DispatchSemaphore(value: during == nil ? 1 : 0)
++            let finished = DispatchSemaphore(value: 0)
 +            if let during {
 +                Thread.detachNewThread {
 +                    do { try during() } catch { failure.error = error }
 +                    finished.signal()
 +                }
++            } else {
++                finished.signal()
 +            }
 +            let r = try inProcess(
 +                .init(argv: argv, serial: serial, stop: stop, stopPattern: stopPattern, timeout: timeout)
@@ -342,7 +344,7 @@
          var config: [String: Any] = [
              "boot": ["argv": argv, "environment": [String: String](), "machine": machine],
              "serialLog": serial.path, "timeout": timeout
-@@ -344,25 +383,20 @@
+@@ -344,25 +385,20 @@
          return out
      }
  

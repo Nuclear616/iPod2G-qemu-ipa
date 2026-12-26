@@ -22,6 +22,17 @@ final class DeviceLibrary: ObservableObject {
 
     init() { reload() }
 
+    /// The iPad only runs on an iPad, everything else runs on both.
+    static func canRun(board: String) -> Bool {
+        board != Board.k48.rawValue || UIDevice.current.userInterfaceIdiom == .pad
+    }
+
+    private static func check(board: String) throws {
+        guard canRun(board: board) else {
+            throw LightTouchDevices.Failure("The iPad only runs on an iPad.")
+        }
+    }
+
     // MARK: Files
 
     /// Has a folder for each device. In that, base has what setting it up made, and changes what the device saved.
@@ -60,6 +71,7 @@ final class DeviceLibrary: ObservableObject {
                 throw LightTouchDevices.Failure("This build of the app is incomplete. Install it again.")
             }
             let entry = try LightTouchDevices.entry(id, in: catalog)
+            try Self.check(board: entry.board)
             // Say so before a download of several hundred megabytes, not after it.
             if LightTouchDevices.startsDuringSetup(entry) {
                 guard !store.needsRelaunch else {
@@ -312,6 +324,7 @@ final class DeviceLibrary: ObservableObject {
         guard task == nil, !store.isRunning else { return }
         store.refreshJITStatus()
         do {
+            try Self.check(board: board)
             guard !store.needsRelaunch else {
                 throw LightTouchDevices.Failure("Close and reopen the app to start a device again.")
             }

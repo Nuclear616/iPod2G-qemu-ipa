@@ -9,7 +9,8 @@
     "status": "runs",
     "id": "m68ap-1A543a",
     "setup": "download",
-    "size": 95604348
+    "size": 95604348,
+    "tried": true
    },
    {
     "version": "1.0.1",
@@ -1254,7 +1255,8 @@
     "status": "runs",
     "id": "n45ap-4B1",
     "setup": "download",
-    "size": 173519637
+    "size": 173519637,
+    "tried": true
    },
    {
     "version": "2.0",
@@ -2320,7 +2322,8 @@
     "status": "runs",
     "id": "k48ap-7B500",
     "setup": "download",
-    "size": 479001595
+    "size": 479001595,
+    "tried": true
    },
    {
     "version": "4.2",
