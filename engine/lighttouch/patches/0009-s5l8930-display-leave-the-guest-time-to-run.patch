@@ -15,6 +15,293 @@ index d69e407..f70e62d 100644
              qatomic_set(&cpu->exec_seen, true);
              qatomic_set(&cpu->idle, false);
          }
+diff --git a/hw/arm/gles-framebuffer-fetch.h b/hw/arm/gles-framebuffer-fetch.h
+index 3c50ee1..83c55cc 100644
+--- a/hw/arm/gles-framebuffer-fetch.h
++++ b/hw/arm/gles-framebuffer-fetch.h
+@@ -26,6 +26,7 @@ typedef struct {
+     unsigned rect_count;
+     GArray *uniforms;
+     GLint max_name;
++    GLint matrix, position; /* CoreAnimation's vertex_matrix and vertex_position, if gl_Position is their product, else -1 */
+ } GLESFetchProgram;
+ 
+ static GHashTable **gles_fetch_table(void)
+@@ -62,6 +63,34 @@ static void gles_fetch_forget(GLuint program)
+     }
+ }
+ 
++#ifdef GLES_HOST_ANGLE
++/* Whether the program places its vertices as CoreAnimation's do, so that gles_fetch_draw knows where they go. */
++static void gles_fetch_find_geometry(GLuint program, GLESFetchProgram *p)
++{
++    GLuint shaders[4];
++    GLsizei count = 0;
++
++    glGetAttachedShaders(program, ARRAY_SIZE(shaders), &count, shaders);
++    for (GLsizei i = 0; i < count; i++) {
++        GLint type = 0, length = 0;
++
++        glGetShaderiv(shaders[i], GL_SHADER_TYPE, &type);
++        glGetShaderiv(shaders[i], GL_SHADER_SOURCE_LENGTH, &length);
++        if (type != GL_VERTEX_SHADER || length <= 0) {
++            continue;
++        }
++        g_autofree char *source = g_malloc0(length + 1);
++        glGetShaderSource(shaders[i], length, NULL, source);
++        const char *at = strstr(source, "gl_Position = ");
++        if (at && g_str_has_prefix(at, "gl_Position = vertex_matrix * vertex_position;") &&
++            !strstr(at + 1, "gl_Position = ")) {
++            p->matrix = glGetUniformLocation(program, "vertex_matrix");
++            p->position = glGetAttribLocation(program, "vertex_position");
++        }
++    }
++}
++#endif
++
+ static void gles_fetch_link(GLuint program)
+ {
+     gles_fetch_forget(program);
+@@ -96,6 +125,10 @@ static void gles_fetch_link(GLuint program)
+     p->clip[1] = glGetUniformLocation(program, "qemu_clip_enabled1");
+     p->scale = glGetUniformLocation(program, "qemu_fetch_scale");
+     p->rect_count = rect_count;
++    p->matrix = p->position = -1;
++#ifdef GLES_HOST_ANGLE
++    gles_fetch_find_geometry(program, p);
++#endif
+     memcpy(p->rect, rect, sizeof(rect));
+     p->uniforms = g_array_new(false, false, sizeof(GLuint));
+     for (GLuint i = 0; i < count; i++) {
+@@ -246,7 +279,8 @@ typedef struct {
+     GLint active, binding;
+ } GLESFetchBinding;
+ 
+-static bool gles_fetch_copy(GLESFetchProgram *program)
++/* The framebuffer into the texture that the program reads, or at least its `area` (x0, y0, x1, y1) if there is one. */
++static bool gles_fetch_copy(GLESFetchProgram *program, const GLint *area)
+ {
+     GLint kind, object, width = 0, height = 0, format = GL_RGBA8;
+     glGetFramebufferAttachmentParameterivEXT(
+@@ -298,6 +332,17 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
+             GL_RENDERBUFFER_EXT, GL_RENDERBUFFER_INTERNAL_FORMAT_EXT, &format);
+         glBindRenderbufferEXT(GL_RENDERBUFFER_EXT, saved);
+     }
++#ifdef GLES_HOST_ANGLE
++    /* The texture stays as large as the largest framebuffer: CoreAnimation takes turns between two in every frame. */
++    GLESAngleTexMeta *fm = angle_current && gh.feedback_tex
++        ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER((gh.feedback_tex << 4) | 0u))
++        : NULL;
++    GLint fb_width = width, fb_height = height;
++    if (fm && width > 0 && height > 0 && fm->ifmt == format) {
++        width = MAX(width, fm->w);
++        height = MAX(height, fm->h);
++    }
++#endif
+     unsigned bpp = format == GL_RGBA32F_ARB                          ? 16
+                    : format == GL_RGBA16F_ARB || format == GL_RGBA16 ? 8
+                                                                      : 4;
+@@ -321,9 +366,6 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
+     glBindFramebufferEXT(GL_READ_FRAMEBUFFER_EXT, draw_fb);
+     GLint allocated_width = 0, allocated_height = 0, allocated_format = 0;
+ #ifdef GLES_HOST_ANGLE
+-    GLESAngleTexMeta *fm = angle_current
+-        ? g_hash_table_lookup(angle_current->tex_meta, GUINT_TO_POINTER((gh.feedback_tex << 4) | 0u))
+-        : NULL;
+     if (fm) {
+         allocated_width = fm->w;
+         allocated_height = fm->h;
+@@ -339,7 +381,16 @@ static bool gles_fetch_copy(GLESFetchProgram *program)
+ #endif
+     if (allocated_width == width && allocated_height == height &&
+         allocated_format == format) {
++#ifdef GLES_HOST_ANGLE
++        GLint x0 = area ? CLAMP(area[0], 0, fb_width) : 0, x1 = area ? CLAMP(area[2], x0, fb_width) : fb_width;
++        GLint y0 = area ? CLAMP(area[1], 0, fb_height) : 0, y1 = area ? CLAMP(area[3], y0, fb_height) : fb_height;
++
++        if (x1 > x0 && y1 > y0) {
++            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, x0, y0, x0, y0, x1 - x0, y1 - y0);
++        }
++#else
+         glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
++#endif
+     } else {
+         glCopyTexImage2D(GL_TEXTURE_2D, 0, format, 0, 0, width, height, 0);
+     }
+@@ -417,7 +468,7 @@ static int gles_fetch_barrier_begin(GLESFetchProgram *program,
+             GL_DRAW_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
+             GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE_EXT, &t->face);
+     }
+-    if (!gles_fetch_copy(program))
++    if (!gles_fetch_copy(program, NULL))
+         return -1;
+     GLint format;
+     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &t->width);
+@@ -462,6 +513,146 @@ static bool gles_fetch_barrier_end(const GLESFetchTarget *t)
+ #include "gles-fetch-batch.h"
+ #endif
+ 
++#ifdef GLES_HOST_ANGLE
++typedef struct {
++    GLuint v[3];
++    GLfloat p[3][2];         /* in pixels of the framebuffer */
++    GLint area[4];           /* the pixels around it */
++} GLESFetchTriangle;
++
++/* Whether a line along a side of `a` has all of `b` on its other side. */
++static bool gles_fetch_side_apart(const GLESFetchTriangle *a, const GLESFetchTriangle *b)
++{
++    for (unsigned i = 0; i < 3; i++) {
++        const GLfloat *p = a->p[i], *q = a->p[(i + 1) % 3], *o = a->p[(i + 2) % 3];
++        GLfloat nx = p[1] - q[1], ny = q[0] - p[0], length = sqrtf(nx * nx + ny * ny);
++        GLfloat own = nx * (o[0] - p[0]) + ny * (o[1] - p[1]);
++        bool apart = length > 0;
++
++        for (unsigned k = 0; k < 3 && apart; k++) {
++            GLfloat d = nx * (b->p[k][0] - p[0]) + ny * (b->p[k][1] - p[1]);
++
++            apart = own > 0 ? d <= length * 0.01f : d >= -length * 0.01f;
++        }
++        if (apart) {
++            return true;
++        }
++    }
++    return false;
++}
++
++/*
++ * A copy of the framebuffer ends the host's render pass, and one of all of it for every triangle made 7.x's lock
++ * screen, whose text blends with the wallpaper, 2.5 times as slow. Triangles that do not overlap can share a copy, and
++ * it only has to have the pixels that they cover. That takes to know where they are: a CoreAnimation program with its
++ * vertices in the memory of the host. False: draw in the general way; *ok = false: a copy failed.
++ */
++static bool gles_fetch_draw_apart(GLESFetchProgram *program, GLenum mode, uint32_t count, const uint8_t *indices,
++                                  unsigned index_bytes, bool *ok)
++{
++    enum { batch_max = 32 };
++    GLint size = 0, type = 0, stride = 0, buffer = 0, enabled = 0, view[4];
++    const uint8_t *data = NULL;
++    GLfloat m[16];
++
++    if (program->matrix < 0 || program->position < 0 || mode < GL_TRIANGLES || mode > GL_TRIANGLE_FAN || count < 3) {
++        return false;
++    }
++    glGetVertexAttribiv(program->position, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled);
++    glGetVertexAttribiv(program->position, GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &buffer);
++    glGetVertexAttribiv(program->position, GL_VERTEX_ATTRIB_ARRAY_SIZE, &size);
++    glGetVertexAttribiv(program->position, GL_VERTEX_ATTRIB_ARRAY_TYPE, &type);
++    glGetVertexAttribiv(program->position, GL_VERTEX_ATTRIB_ARRAY_STRIDE, &stride);
++    glGetVertexAttribPointerv(program->position, GL_VERTEX_ATTRIB_ARRAY_POINTER, (void **)&data);
++    if (!enabled || buffer || !data || type != GL_FLOAT || size < 2 || size > 4) {
++        return false;
++    }
++    stride = stride ? stride : size * 4;
++    GLint current = 0;
++    glGetIntegerv(GL_CURRENT_PROGRAM, &current);
++    glGetUniformfv(current, program->matrix, m);
++    glGetIntegerv(GL_VIEWPORT, view);
++
++    unsigned n = mode == GL_TRIANGLES ? count / 3 : count - 2;
++    g_autofree GLESFetchTriangle *t = g_new(GLESFetchTriangle, n);
++    for (unsigned i = 0; i < n; i++) {
++        GLuint v[3] = { mode == GL_TRIANGLES ? i * 3 : mode == GL_TRIANGLE_FAN ? 0 : i + (i & 1),
++                        mode == GL_TRIANGLES ? i * 3 + 1 : mode == GL_TRIANGLE_FAN ? i + 1 : i + 1 - (i & 1),
++                        mode == GL_TRIANGLES ? i * 3 + 2 : i + 2 };
++        GLfloat lo[2] = { INFINITY, INFINITY }, hi[2] = { -INFINITY, -INFINITY };
++
++        for (unsigned k = 0; k < 3; k++) {
++            GLfloat in[4] = { 0, 0, 0, 1 }, clip[4];
++
++            if (indices) {
++                v[k] = index_bytes == 1 ? indices[v[k]] : lduw_le_p(indices + v[k] * 2);
++            }
++            memcpy(in, data + (size_t)v[k] * stride, size * 4);
++            for (unsigned c = 0; c < 4; c++) {
++                clip[c] = m[c] * in[0] + m[4 + c] * in[1] + m[8 + c] * in[2] + m[12 + c] * in[3];
++            }
++            if (!(clip[3] > 1e-6f)) {
++                return false;
++            }
++            t[i].v[k] = v[k];
++            for (unsigned c = 0; c < 2; c++) {
++                GLfloat at = view[c] + (clip[c] / clip[3] + 1) / 2 * view[2 + c];
++
++                if (!(fabsf(at) < 1e6f)) {
++                    return false;
++                }
++                t[i].p[k][c] = at;
++                lo[c] = MIN(lo[c], at);
++                hi[c] = MAX(hi[c], at);
++            }
++        }
++        t[i].area[0] = floorf(lo[0]) - 1;
++        t[i].area[1] = floorf(lo[1]) - 1;
++        t[i].area[2] = ceilf(hi[0]) + 1;
++        t[i].area[3] = ceilf(hi[1]) + 1;
++    }
++
++    GLint scissor[4] = { 0 };
++    bool scissored = glIsEnabled(GL_SCISSOR_TEST);
++    if (scissored) {
++        glGetIntegerv(GL_SCISSOR_BOX, scissor);
++    }
++    for (unsigned i = 0, j; i < n && *ok; i = j) {
++        GLuint v[batch_max * 3];
++        GLint area[4];
++
++        memcpy(area, t[i].area, sizeof(area));
++        for (j = i; j < n && j - i < batch_max; j++) {
++            bool apart = true;
++
++            for (unsigned k = i; k < j && apart; k++) {
++                apart = gles_fetch_side_apart(&t[k], &t[j]) || gles_fetch_side_apart(&t[j], &t[k]);
++            }
++            if (!apart) {
++                break;
++            }
++            memcpy(v + (j - i) * 3, t[j].v, sizeof(t[j].v));
++            area[0] = MIN(area[0], t[j].area[0]);
++            area[1] = MIN(area[1], t[j].area[1]);
++            area[2] = MAX(area[2], t[j].area[2]);
++            area[3] = MAX(area[3], t[j].area[3]);
++        }
++        if (scissored) {
++            area[0] = MAX(area[0], scissor[0]);
++            area[1] = MAX(area[1], scissor[1]);
++            area[2] = MIN(area[2], scissor[0] + scissor[2]);
++            area[3] = MIN(area[3], scissor[1] + scissor[3]);
++        }
++        if (!gles_fetch_copy(program, area)) {
++            *ok = false;
++            break;
++        }
++        glDrawElements(GL_TRIANGLES, (j - i) * 3, GL_UNSIGNED_INT, v);
++    }
++    return true;
++}
++#endif
++
+ /* Each primitive sees all prior primitives, including overlapping geometry in
+  * one draw. A single snapshot per draw would not implement the coherent EXT. */
+ static bool gles_fetch_draw_impl(GLESFetchProgram *program, GLenum mode,
+@@ -485,7 +676,7 @@ static bool gles_fetch_draw_impl(GLESFetchProgram *program, GLenum mode,
+ #ifdef GLES_HOST_ANGLE
+     (void)barriers;
+     int barrier = 0;
+-    bool batched = false;
++    bool batched = gles_fetch_draw_apart(program, mode, count, indices, index_bytes, &ok);
+     bool unlocked = false;
+ #else
+     GLESFetchTarget target = {0};
+@@ -524,7 +715,7 @@ static bool gles_fetch_draw_impl(GLESFetchProgram *program, GLenum mode,
+             glTextureBarrierNV();
+         else
+ #endif
+-        if (!gles_fetch_copy(program)) {
++        if (!gles_fetch_copy(program, NULL)) {
+             ok = false;
+             break;
+         }
 diff --git a/hw/arm/gles-host.c b/hw/arm/gles-host.c
 index 811c097..2c67633 100644
 --- a/hw/arm/gles-host.c
