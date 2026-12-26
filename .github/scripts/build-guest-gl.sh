@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Build the OpenGL ES of the guest: the OpenGLES framework of LightTouch, which hands every call to the engine.
+# Usage: .github/scripts/build-guest-gl.sh <qemu-source-directory> <output-directory>
+#
+# LightTouch links it with the SDK of iPhone OS 3.1.3. Only the names of the functions that it calls matter, and
+# setting a device up checks that its system has all of them. So take the names from the SDK of today.
+set -euo pipefail
+
+CONTRIB="$(cd "${1:?Pass the checked-out samhenrigold/qemu-ios source directory}" && pwd)/contrib"
+mkdir -p "${2:?Pass an output directory}"
+OUTPUT="$(cd "$2" && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+mkdir -p "$WORK/sdk/usr/lib"
+ln -s "$SDK/usr/include" "$WORK/sdk/usr/include"
+{
+  echo '--- !tapi-tbd'
+  echo 'tbd-version: 4'
+  echo 'targets: [ armv7-ios ]'
+  echo "install-name: '/usr/lib/libSystem.B.dylib'"
+  echo 'exports:'
+  echo '  - targets: [ armv7-ios ]'
+  echo '    symbols: ['
+  {
+    grep -oE '[ ,]_[A-Za-z0-9_]+' "$SDK/usr/lib/libSystem.tbd" | tr -d ' ,'
+    # what the compiler calls on processors that cannot divide
+    printf '%s\n' ___divsi3 ___modsi3 ___udivsi3 ___umodsi3 ___divdi3 ___moddi3 ___udivdi3 ___umoddi3 \
+      ___fixdfdi ___fixsfdi ___fixunsdfdi ___fixunssfdi ___floatdidf ___floatdisf ___floatundidf ___floatundisf
+  } | sort -u | sed 's/$/,/'
+  echo '      dyld_stub_binder ]'
+  echo '...'
+} > "$WORK/sdk/usr/lib/libSystem.tbd"
+
+# Headers of the compiler itself, which the old SDK had among its own
+python3 - "$CONTRIB/gles-public/build.sh" "$(xcrun clang -print-resource-dir)/include" <<'PY'
+import pathlib, sys
+path, headers = pathlib.Path(sys.argv[1]), sys.argv[2]
+text = path.read_text()
+old = "-D_FORTIFY_SOURCE=0"
+if text.count(old) != 1:
+    sys.exit("gles-public/build.sh has changed")
+path.write_text(text.replace(old, f"{old} -isystem '{headers}'"))
+PY
+ARMV6_SDK="$WORK/sdk" bash "$CONTRIB/gles-public/build.sh" "$OUTPUT/OpenGLES"
+cp "$CONTRIB/../include/hw/arm/guest-services/gles-names.h" "$OUTPUT/"

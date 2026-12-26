@@ -1,0 +1,76 @@
+name: Build the graphics
+
+# The OpenGL ES of the guest, and ANGLE, which draws for it.
+on:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - ".github/scripts/build-angle.sh"
+      - ".github/scripts/build-guest-gl.sh"
+      - ".github/workflows/build-graphics.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  angle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ios
+            runner: macos-15
+          - platform: linux
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore ANGLE
+        id: angle
+        uses: actions/cache/restore@v4
+        with:
+          path: build/angle
+          key: angle-${{ matrix.platform }}-${{ hashFiles('.github/scripts/build-angle.sh', 'engine/make-framework.sh') }}
+      - name: Build ANGLE
+        if: steps.angle.outputs.cache-hit != 'true'
+        run: |
+          command -v ninja || brew install ninja || sudo apt-get install -y ninja-build
+          mkdir -p "$RUNNER_TEMP/angle"
+          bash .github/scripts/build-angle.sh ${{ matrix.platform }} "$RUNNER_TEMP/angle" build/angle
+      - name: Save ANGLE
+        if: steps.angle.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/angle
+          key: ${{ steps.angle.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: angle-${{ matrix.platform }}
+          path: build/angle
+          if-no-files-found: error
+          retention-days: 14
+
+  guest:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: samhenrigold/qemu-ios
+          ref: 5cf978107abc26e3a5cb60996b964c0ad39424ef
+          path: upstream-lighttouch
+          sparse-checkout: |
+            contrib
+            include/hw/arm/guest-services
+          submodules: false
+      - run: |
+          brew install ldid
+          bash .github/scripts/build-guest-gl.sh upstream-lighttouch build/guest-gl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-gl
+          path: build/guest-gl
+          if-no-files-found: error
+          retention-days: 14
