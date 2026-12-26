@@ -12,6 +12,10 @@ OUTPUT="$(cd "$2" && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+# The linker before Xcode 26 leaves calls to be bound when they are first made, in a way that iPhone OS 2 does not know.
+DEVELOPER_DIR="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -n 1)/Contents/Developer"
+export DEVELOPER_DIR
+xcodebuild -version
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 mkdir -p "$WORK/sdk/usr/lib"
 ln -s "$SDK/usr/include" "$WORK/sdk/usr/include"
@@ -34,8 +38,7 @@ ln -s "$SDK/usr/include" "$WORK/sdk/usr/include"
 } > "$WORK/sdk/usr/lib/libSystem.tbd"
 
 # - The headers of the compiler itself, which the old SDK had among its own.
-# - Today's linker would leave calls for dyld to bind when they are first made, in a way that iPhone OS 2 does not know,
-#   and add a table for Apple's shared cache.
+# - The linker would add a table for Apple's shared cache.
 python3 - "$CONTRIB/gles-public/build.sh" "$(xcrun clang -print-resource-dir)/include" <<'PY'
 import pathlib, sys
 path, headers = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -47,7 +50,7 @@ text = text.replace(old, f"{old} -isystem '{headers}'")
 old = "-compatibility_version 1.0"
 if text.count(old) != 1:
     sys.exit("gles-public/build.sh has changed")
-path.write_text(text.replace(old, f"-bind_at_load -not_for_dyld_shared_cache {old}"))
+path.write_text(text.replace(old, f"-not_for_dyld_shared_cache {old}"))
 PY
 ARMV6_SDK="$WORK/sdk" bash "$CONTRIB/gles-public/build.sh" "$OUTPUT/OpenGLES"
 cp "$CONTRIB/../include/hw/arm/guest-services/gles-names.h" "$OUTPUT/"
