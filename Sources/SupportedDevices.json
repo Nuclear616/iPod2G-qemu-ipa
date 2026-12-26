@@ -1206,7 +1206,105 @@
     "status": "runs",
     "id": "n42ap-13A344",
     "setup": "download",
-    "size": 1658744414
+    "size": 1658744414,
+    "tried": true
+   },
+   {
+    "version": "9.0.1",
+    "build": "13A404",
+    "status": "untested",
+    "id": "n42ap-13A404",
+    "setup": "download",
+    "size": 1658908359
+   },
+   {
+    "version": "9.0.2",
+    "build": "13A452",
+    "status": "untested",
+    "id": "n42ap-13A452",
+    "setup": "download",
+    "size": 1658589863
+   },
+   {
+    "version": "9.1",
+    "build": "13B143",
+    "status": "untested",
+    "id": "n42ap-13B143",
+    "setup": "download",
+    "size": 1664126917
+   },
+   {
+    "version": "9.2",
+    "build": "13C75",
+    "status": "untested",
+    "id": "n42ap-13C75",
+    "setup": "download",
+    "size": 1668701953
+   },
+   {
+    "version": "9.2.1",
+    "build": "13D15",
+    "status": "untested",
+    "id": "n42ap-13D15",
+    "setup": "download",
+    "size": 1667602579
+   },
+   {
+    "version": "9.3",
+    "build": "13E233",
+    "status": "untested",
+    "id": "n42ap-13E233",
+    "setup": "download",
+    "size": 1697492909
+   },
+   {
+    "version": "9.3",
+    "build": "13E237",
+    "status": "untested",
+    "id": "n42ap-13E237",
+    "setup": "download",
+    "size": 1697492209
+   },
+   {
+    "version": "9.3.1",
+    "build": "13E238",
+    "status": "untested",
+    "id": "n42ap-13E238",
+    "setup": "download",
+    "size": 1697601250
+   },
+   {
+    "version": "9.3.2",
+    "build": "13F69",
+    "status": "untested",
+    "id": "n42ap-13F69",
+    "setup": "download",
+    "size": 1697762434
+   },
+   {
+    "version": "9.3.3",
+    "build": "13G34",
+    "status": "untested",
+    "id": "n42ap-13G34",
+    "setup": "download",
+    "size": 1697610156
+   },
+   {
+    "version": "9.3.4",
+    "build": "13G35",
+    "status": "untested",
+    "id": "n42ap-13G35",
+    "setup": "download",
+    "size": 1697639472
+   },
+   {
+    "version": "9.3.5",
+    "build": "13G36",
+    "status": "runs",
+    "id": "n42ap-13G36",
+    "setup": "download",
+    "size": 1697843650,
+    "tried": true
    },
    {
     "version": "10.3.4",

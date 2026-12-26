@@ -10,6 +10,36 @@
          guard payload.count >= 40, payload.count <= capacity else { throw invalid() }
          var table: UInt64 = 0
          for byte in payload.suffix(8) { table = (table << 8) | UInt64(byte) }
+@@ -43,16 +44,12 @@
+         return padded
+     }
+ 
+-    /// 13A344's launchd uses the embedded metadata, rather than iOS 8's
++    /// iOS 9's launchd uses the embedded metadata, rather than iOS 8's
+     /// standalone override. Preserve all headers, instructions and unrelated
+     /// metadata. Refresh existing signature slots after the bounded edits.
+     static func updatingCached(_ original: Data, jobs: [String: Data], removing: [String]) throws -> Data {
+-        func invalid() -> FirmwareError { FirmwareError(.unsupported, "unrecognized 13A344 launchd shared cache") }
+-        let uuid = Data([
+-            0xdd, 0xa0, 0x3c, 0x9d, 0xe2, 0x3b, 0x3a, 0xc2,
+-            0xa6, 0xef, 0x24, 0x94, 0xbc, 0x26, 0x81, 0x06
+-        ])
+-        guard original.count >= 112, original.subdata(in: 88..<104) == uuid,
++        func invalid() -> FirmwareError { FirmwareError(.unsupported, "unrecognized iOS 9 launchd shared cache") }
++        guard original.count >= 112, original.starts(with: Data("dyld_v1".utf8)),
+             original[104] <= 1, original[105..<112].allSatisfy({ $0 == 0 })
+         else { throw invalid() }
+         let cache = try DyldSharedCache(data: original)
+@@ -62,8 +59,7 @@
+         let header = original.subdata(in: image.headerOffset..<(image.headerOffset + 4096))
+         guard let section = try MachO(header).segments.flatMap(\.sections).first(where: { $0.name == "__xpcd_cache" }),
+             let offset = cache.fileOffset(of: UInt64(section.addr)),
+-            section.size == 439704, offset == 1_874_536,
+-            offset <= original.count - Int(section.size)
++            offset >= 0, section.size <= UInt32(1 << 24), offset <= original.count - Int(section.size)
+         else { throw invalid() }
+         let range = offset..<(offset + Int(section.size))
+         guard
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/LaunchdCache+Compact.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/LaunchdCache+Compact.swift
 @@ -0,0 +1,118 @@
@@ -17,7 +47,7 @@
 +
 +extension LaunchdCache {
 +    /// The same binary property list, with each value in it once. Foundation outside of Apple's systems writes equal
-+    /// strings and numbers again and again, which makes the list of 13A344's jobs too large for its place in the shared
++    /// strings and numbers again and again, which makes the list of iOS 9's jobs too large for its place in the shared
 +    /// cache. Containers stay as they are. Equal encodings are equal values, and paddedMetadata compares the result
 +    /// with what it was made from.
 +    static func compacted(_ input: Data) throws -> Data {

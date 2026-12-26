@@ -73,6 +73,11 @@ final class DeviceLibrary: ObservableObject {
         folder.appendingPathComponent(id, isDirectory: true)
     }
 
+    /// What the device writes to its serial port, from its last start
+    nonisolated private static func console(of id: String) -> URL {
+        folder(of: id).appendingPathComponent("console.log")
+    }
+
     /// Hidden, and on the same volume as the devices. What is in there is worthless once nothing uses it.
     nonisolated private static var workFolder: URL { folder.appendingPathComponent(".work", isDirectory: true) }
 
@@ -121,13 +126,15 @@ final class DeviceLibrary: ObservableObject {
             }
             try Self.useMachines()
             let installsCydia = store.installsCydia && LightTouchDevices.canInstallCydia(entry)
+            let showsSetupAssistant = store.showsSetupAssistant
             message = nil
             job = Job(id: id, step: "Starting", fraction: 0)
             UIApplication.shared.isIdleTimerDisabled = true
             task = Task { [weak self] in
                 let result = await Self.run { report in
                     try await Self.setUp(
-                        entry, catalog: catalog, tools: tools, from: file, installsCydia: installsCydia, report: report)
+                        entry, catalog: catalog, tools: tools, from: file, installsCydia: installsCydia,
+                        showsSetupAssistant: showsSetupAssistant, report: report)
                 } report: { step, fraction in
                     Task { @MainActor in self?.report(id, step, fraction) }
                 }
@@ -188,7 +195,7 @@ final class DeviceLibrary: ObservableObject {
     }
 
     nonisolated private static func setUp(
-        _ entry: FirmwareEntry, catalog: URL, tools: URL, from file: URL?, installsCydia: Bool,
+        _ entry: FirmwareEntry, catalog: URL, tools: URL, from file: URL?, installsCydia: Bool, showsSetupAssistant: Bool,
         report: @escaping @Sendable (String, Double) -> Void
     ) async throws {
         let manager = FileManager.default
@@ -225,7 +232,8 @@ final class DeviceLibrary: ObservableObject {
             try manager.createDirectory(at: converter, withIntermediateDirectories: true)
             try await LightTouchDevices.setUp(
                 .init(catalog: catalog, id: entry.id, ipsw: firmware, sibling: sibling, bootroms: bootROMFolder,
-                      guestTools: toolsFolder, jailbreak: installsCydia ? jailbreakFolder : nil, authority: authority),
+                      guestTools: toolsFolder, jailbreak: installsCydia ? jailbreakFolder : nil,
+                      showsSetupAssistant: showsSetupAssistant, authority: authority),
                 at: destination.appendingPathComponent("base", isDirectory: true), work: converter,
                 progress: { report($0, share + (1 - share) * $1) }, boot: boot)
         } catch {
@@ -368,6 +376,12 @@ final class DeviceLibrary: ObservableObject {
                 lighttouch_request_powerdown()
             }
         }
+        // When its time is up, a device that should turn itself off still does so, which leaves its flash in order.
+        if run.powerdown != nil, powerdown == nil, !isFinished() {
+            lighttouch_request_powerdown()
+            let end = Date().addingTimeInterval(60)
+            while !isFinished(), Date() < end { Thread.sleep(forTimeInterval: 0.3) }
+        }
         let exited = isFinished()
         // Nothing may write to the files of the device once this returns.
         let deadline = Date().addingTimeInterval(30)
@@ -430,6 +444,9 @@ final class DeviceLibrary: ObservableObject {
             }
             let folder = Self.folder(of: id)
             let base = folder.appendingPathComponent("base", isDirectory: true)
+            if LightTouchDevices.hasWaitingPackages(base: base, serial: Self.console(of: id)) {
+                return installPackages(id) { [weak self] in self?.start(id, board: board, store: store) }
+            }
             if LightTouchDevices.needsForcedWiFi(base: base) {
                 unsetenv("IT_WIFI_AUTOJOIN")
             } else {
@@ -438,15 +455,43 @@ final class DeviceLibrary: ObservableObject {
             let arguments = try LightTouchDevices.arguments(
                 base: base,
                 changes: folder.appendingPathComponent("changes", isDirectory: true),
-                bootroms: Self.bootROMFolder, serial: folder.appendingPathComponent("console.log"),
+                bootroms: Self.bootROMFolder, serial: Self.console(of: id),
                 https: (roots, Self.authority()))
             try Self.start(arguments, log: folder.appendingPathComponent("emulator.log"))
             message = nil
             let engine = LightTouchGuestEngine(panelSize: machine.screenPixels)
             engine.startAudio()
-            store.show(engine)
+            // Cydia offers to restart the device, which ends here with one that gets its packages before it starts.
+            store.show(engine) { [weak self, weak store] in
+                guard let self, let store,
+                      LightTouchDevices.hasWaitingPackages(base: base, serial: Self.console(of: id)) else { return }
+                start(id, board: board, store: store)
+            }
         } catch {
             message = (id, Self.describe(error))
+        }
+    }
+
+    /// Finishes what Cydia was asked for on iOS 9, then starts the device.
+    private func installPackages(_ id: String, then start: @escaping @MainActor () -> Void) {
+        message = nil
+        job = Job(id: id, step: "Installing packages", fraction: 0)
+        UIApplication.shared.isIdleTimerDisabled = true
+        task = Task { [weak self] in
+            let result = await Self.run { _ in
+                let folder = Self.folder(of: id)
+                let serial = folder.appendingPathComponent("packages.log")
+                try? FileManager.default.removeItem(at: serial)
+                // It only tries once. What fails stays in the log, and Cydia can be asked again.
+                defer { try? FileManager.default.removeItem(at: Self.console(of: id)) }
+                try LightTouchDevices.installPackages(
+                    base: folder.appendingPathComponent("base", isDirectory: true),
+                    changes: folder.appendingPathComponent("changes", isDirectory: true),
+                    bootroms: Self.bootROMFolder, serial: serial, boot: Self.boot)
+            } report: { _, _ in }
+            guard let self else { return }
+            finished(id, result)
+            if case .success = result { start() }
         }
     }
 

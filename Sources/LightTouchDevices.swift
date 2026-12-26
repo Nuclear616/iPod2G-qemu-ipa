@@ -45,6 +45,8 @@ enum LightTouchDevices {
         var guestTools: URL
         /// Has the jailbreakFiles(for:), to install Cydia, or Installer on version 1, which is older than Cydia.
         var jailbreak: URL?
+        /// Whether the first start leads through Apple's setup assistant, for the versions of hasSetupAssistant(_:).
+        var showsSetupAssistant = false
         /// Has the key and the certificate of the authority that the engine makes certificates with.
         var authority: URL?
     }
@@ -58,8 +60,15 @@ enum LightTouchDevices {
         FirmwareEntry.dataProtection(version: entry.version)
     }
 
-    /// Whether there is a Cydia, or an Installer, for this version. The one that this app has is too old for the iPhone 5.
-    static func canInstallCydia(_ entry: FirmwareEntry) -> Bool { !isPhone5(entry.board) }
+    /// Whether there is a Cydia, or an Installer, for this version. On the iPhone 5, the converter only has it for iOS 9.
+    static func canInstallCydia(_ entry: FirmwareEntry) -> Bool {
+        !isPhone5(entry.board) || entry.version.hasPrefix("9.")
+    }
+
+    /// Whether the setup assistant of this version can be shown. It can be completed without Apple's servers.
+    static func hasSetupAssistant(_ entry: FirmwareEntry) -> Bool {
+        (Int(entry.version.prefix { $0 != "." }) ?? 0) >= 7
+    }
 
     /// The converter does not make it trust the authority of the engine. Its iOS can do without: it knows TLS 1.2.
     private static func isPhone5(_ board: String?) -> Bool { board == "n42ap" }
@@ -107,8 +116,9 @@ enum LightTouchDevices {
     ) async throws {
         let manager = FileManager.default
         var entry = try entry(source.id, in: source.catalog)
-        // From version 5, the first start would lead through the setup assistant, which wants Apple's servers.
-        entry.recipe?.options["skip_setup"] = true
+        // From version 5, the first start would lead through the setup assistant.
+        let skipsSetup = !(source.showsSetupAssistant && hasSetupAssistant(entry))
+        entry.recipe?.options["skip_setup"] = skipsSetup
         let jailbreak = canInstallCydia(entry) ? source.jailbreak : nil
         if jailbreak != nil { entry.recipe?.options["jailbreak"] = true }
 
@@ -252,7 +262,35 @@ enum LightTouchDevices {
             netdev: BootRecipe.wifiNetdev(guestForward: "", restricted: false)
                 + (https.map { ",tls-roots=\(escaped($0.roots)),tls-authority=\(escaped($0.authority))" } ?? ""),
             carrier: CarrierSettings())
-        return arguments(configuration.argv)
+        let argv = arguments(configuration.argv)
+        // Before a device with these starts again, the packages that Cydia left are installed. So it must not restart by
+        // itself.
+        let hasPackages = FileManager.default.fileExists(atPath: base.appendingPathComponent(A6Packages.file).path)
+        return hasPackages ? argv.map { $0 == "-no-shutdown" ? "-no-reboot" : $0 } : argv
+    }
+
+    // MARK: Packages on iOS 9
+
+    /// Whether Cydia was asked for something that iOS 9 can't do while it runs. serial is the log of the last start.
+    static func hasWaitingPackages(base: URL, serial: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: base.appendingPathComponent(A6Packages.file).path),
+              let log = try? Data(contentsOf: serial, options: .alwaysMapped) else { return false }
+        return log.range(of: Data(A6Packages.requested.utf8)) != nil
+    }
+
+    /// Starts the device from its restore disk, which does what Cydia was asked for, and turns the device off.
+    static func installPackages(
+        base: URL, changes: URL, bootroms: URL, serial: URL,
+        boot: (Run) throws -> (exited: Bool, sawMarker: Bool)
+    ) throws {
+        let usual = "kboot=" + escaped(base.appendingPathComponent("kboot.bin"))
+        let arguments = try arguments(base: base, changes: changes, bootroms: bootroms, serial: serial)
+            .map { $0.replacingOccurrences(of: usual, with: "kboot=" + escaped(base.appendingPathComponent(A6Packages.file))) }
+        _ = try boot(Run(arguments: arguments, serial: serial, timeout: 900))
+        let log = try Data(contentsOf: serial, options: .alwaysMapped)
+        guard log.range(of: Data(A6Packages.done.utf8)) != nil else {
+            throw Failure("The packages could not be installed.")
+        }
     }
 
     /// Removes files of a device, or of an attempt to set one up. The converter takes the permission to change some.

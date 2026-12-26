@@ -255,7 +255,7 @@ jobs:
           for name in EGL_GetPlatformDisplayEXT EGL_Initialize EGL_CreateContext EGL_MakeCurrent glDrawArrays glOrthof; do
             grep -qw -- "_$name" build/angle-symbols.txt || { echo "ANGLE lacks $name" >&2; exit 1; }
           done
-          python -c 'import json, sys; sys.exit(not {"OpenGLES", "gles-names.h", "it_keybag", "it_keybag-armv6", "it_agent", "appsync-launch"} <= set(json.load(open(sys.argv[1]))))' "$(dirname "$APP")/guest-tools.json"
+          python -c 'import json, sys; sys.exit(not {"OpenGLES", "gles-names.h", "it_keybag", "it_keybag-armv6", "it_agent", "it_packages", "appsync-launch"} <= set(json.load(open(sys.argv[1]))))' "$(dirname "$APP")/guest-tools.json"
           ls -l "$APP"
           test -s "$(dirname "$APP")/services-2.tar"
           test -s "$(dirname "$APP")/cydia-3.tar"

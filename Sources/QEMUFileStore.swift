@@ -26,7 +26,13 @@ final class QEMUFileStore: ObservableObject {
     @Published var installsCydia = UserDefaults.standard.object(forKey: "installsCydia") as? Bool ?? true {
         didSet { UserDefaults.standard.set(installsCydia, forKey: "installsCydia") }
     }
+    /// Whether devices with iOS 7 or later that are set up from now on start with Apple's setup assistant
+    @Published var showsSetupAssistant = UserDefaults.standard.bool(forKey: "showsSetupAssistant") {
+        didSet { UserDefaults.standard.set(showsSetupAssistant, forKey: "showsSetupAssistant") }
+    }
     private var stateTimer: Timer?
+    /// What to do when the device stops by itself
+    private var stopped: (() -> Void)?
     private var downloadTask: Task<Void, Never>?
 
     var jitAvailable: Bool { jitStatus == QEMU_IOS_JIT_READY }
@@ -208,8 +214,9 @@ final class QEMUFileStore: ObservableObject {
     }
 
     /// Shows the screen of an engine that has been started.
-    func show(_ engine: GuestEngine) {
+    func show(_ engine: GuestEngine, stopped: (() -> Void)? = nil) {
         isPaused = false
+        self.stopped = stopped
         self.engine = engine
         // Keep the host from dimming the screen while the guest is in use.
         UIApplication.shared.isIdleTimerDisabled = true
@@ -225,6 +232,9 @@ final class QEMUFileStore: ObservableObject {
         stateTimer = nil
         UIApplication.shared.isIdleTimerDisabled = false
         self.engine = nil
+        let stopped = stopped
+        self.stopped = nil
+        stopped?()
     }
 
     /// Forgets everything that the guest has saved since its NAND was imported.
@@ -285,6 +295,7 @@ final class QEMUFileStore: ObservableObject {
     }
 
     func stopBoot() {
+        stopped = nil
         engine?.requestStop()
     }
 

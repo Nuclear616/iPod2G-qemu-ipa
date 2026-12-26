@@ -50,6 +50,416 @@
                  .product(
                      name: "Unrar", package: "Unrar.swift",
                      condition: .when(platforms: [.macOS, .linux])),
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6Builds.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6Builds.swift
+@@ -0,0 +1,49 @@
++/// What every iOS 9 of the iPhone 5 has in it, except for 13A344, which A6RestoreCache and Activation know themselves.
++/// Both take a file only if it is the one that Apple shipped. Each value is a SHA-256 hash.
++enum A6Builds {
++    struct Files: Sendable {
++        /// usr/lib/libMobileGestalt.dylib of the restore disk
++        let mobileGestalt: String
++        /// mobactivationd until iOS 9.2.1, and mobileactivationd from 9.3
++        let activation: String
++    }
++
++    static let ios9: [String: Files] = [
++        "13A404": Files(  // 9.0.1
++            mobileGestalt: "f8946c1cb5178fd031ffaee896355cb7f8cb150d01541312709abc0671a08074",
++            activation: "6f09a4c6cfc1738db32b6065c0f05d11d1604a57f5652ccb6b47d556ab3567f7"),
++        "13A452": Files(  // 9.0.2
++            mobileGestalt: "f8946c1cb5178fd031ffaee896355cb7f8cb150d01541312709abc0671a08074",
++            activation: "6f09a4c6cfc1738db32b6065c0f05d11d1604a57f5652ccb6b47d556ab3567f7"),
++        "13B143": Files(  // 9.1
++            mobileGestalt: "be837579206a3f47e069e1f750157f705b71c24e92de08b6cf76ebf0332cb57b",
++            activation: "48072d63107b067db1138171a361c9e122a4d212c3c0f1474b83fb15a83f9855"),
++        "13C75": Files(  // 9.2
++            mobileGestalt: "c69ae9c62e77b59c1c37e2bd2389d4138ad23834a33a86fa74bd5d79c82ea7ba",
++            activation: "19b3e5ff9d60ee8babf0b90bf0db2448f12d8d20edda97a1c288267a0670c6b4"),
++        "13D15": Files(  // 9.2.1
++            mobileGestalt: "c69ae9c62e77b59c1c37e2bd2389d4138ad23834a33a86fa74bd5d79c82ea7ba",
++            activation: "3444499d42922a74c77d2c2d7f2ecb8ef2e7527e65c0b19b7365e208d24f81ce"),
++        "13E233": Files(  // 9.3
++            mobileGestalt: "f8ce6036b25da26e9525cbe2bd9c4369ebfcce651dc6b28063d6731c6be2f28b",
++            activation: "2d54a1edfa0d9a6f37cd02be4993371dc0d47197087d89c5fd2f242443482481"),
++        "13E237": Files(  // 9.3
++            mobileGestalt: "f8ce6036b25da26e9525cbe2bd9c4369ebfcce651dc6b28063d6731c6be2f28b",
++            activation: "82236e804c4f09f4ab020b7a5a5d546c78b7221bee3efba3e3b94d4230d27063"),
++        "13E238": Files(  // 9.3.1
++            mobileGestalt: "f8ce6036b25da26e9525cbe2bd9c4369ebfcce651dc6b28063d6731c6be2f28b",
++            activation: "82236e804c4f09f4ab020b7a5a5d546c78b7221bee3efba3e3b94d4230d27063"),
++        "13F69": Files(  // 9.3.2
++            mobileGestalt: "51d17e1430505169b27da7aba28c91aa7ff50d24d8bf9a0757fed235672573be",
++            activation: "d5dcd090ecfa8a340b803a5e3aeef06a2412ea64422d8e65058963fa261a20af"),
++        "13G34": Files(  // 9.3.3
++            mobileGestalt: "51d17e1430505169b27da7aba28c91aa7ff50d24d8bf9a0757fed235672573be",
++            activation: "cf72f522fae68186a2af8af0d81442d16b7a8a1385a4e47efb6892c48f1e5d23"),
++        "13G35": Files(  // 9.3.4
++            mobileGestalt: "51d17e1430505169b27da7aba28c91aa7ff50d24d8bf9a0757fed235672573be",
++            activation: "cf72f522fae68186a2af8af0d81442d16b7a8a1385a4e47efb6892c48f1e5d23"),
++        "13G36": Files(  // 9.3.5
++            mobileGestalt: "51d17e1430505169b27da7aba28c91aa7ff50d24d8bf9a0757fed235672573be",
++            activation: "ef27412b7f148feb6f588374b42997d729b6659e9ae91e6da2b1b5174151b7e5")
++    ]
++}
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6GuestAssets.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6GuestAssets.swift
+@@ -22,7 +22,35 @@
+     ]
+     private static let ios9KernelSHA256 = "6591c8ae828298cf0131ed98e0dfa234c1dabadbb6bd8ce47b4a361733645bdc"
+ 
+-    public static func prepare(kernel: Data, system: URL, restoreRAMDisk: URL? = nil) throws -> Result {
++    /// The code directory of the shared cache as the firmware has it, for `stockCache` below. Take it before anything
++    /// changes the cache.
++    static func cacheDirectory(in system: URL) throws -> Data {
++        let volume = try HFSPlusVolume(system)
++        return try cacheDirectory(of: volume.contents(volume.record(at: sharedCachePath)))
++    }
++
++    private static func cacheDirectory(of cache: Data) throws -> Data {
++        let directories = try verifiedCodeDirectories(cache)
++        guard directories.count == 1 else { throw invalid("the shared cache has \(directories.count) code directories") }
++        return directories[0]
++    }
++
++    /// With `stockCache`, the kernel gets the edited cache in place of the firmware's, and nothing else. Every iOS 9 but
++    /// 13A344 is prepared like this, as it needs nothing from the kernel but its own list.
++    public static func prepare(
++        kernel: Data, system: URL, restoreRAMDisk: URL? = nil, stockCache: Data? = nil
++    ) throws -> Result {
++        if let stockCache {
++            let volume = try HFSPlusVolume(system)
++            let bytes = try volume.contents(volume.record(at: sharedCachePath))
++            let edited = try cacheDirectory(of: bytes)
++            return Result(
++                kernel: edited == stockCache ? kernel : try exchanging(stockCache, for: edited, in: kernel),
++                assets: [
++                    Asset(
++                        path: sharedCachePath, sha256: Preparer.sha256(bytes), codeDirectories: [edited.hexString])
++                ])
++        }
+         let volume = try HFSPlusVolume(system)
+         var assets: [Asset] = []
+         var hashes = Set<Data>()
+@@ -245,6 +273,59 @@
+         return directories
+     }
+ 
++    /// The kernel lists the files of its firmware by the first byte of their code directory's hash: 256 times how many
++    /// and from where, then the other 19 bytes of each, in order. This replaces one entry, which the list has to have
++    /// exactly once, and leaves everything outside of the list alone.
++    static func exchanging(_ old: Data, for new: Data, in kernel: Data) throws -> Data {
++        guard old.count == 20, new.count == 20 else { throw invalid("not a code directory's hash") }
++        let old = [UInt8](old), new = [UInt8](new), width = 19, directory = 1024
++        let suffix = Data(old.dropFirst())
++        guard let found = kernel.range(of: suffix), kernel.range(of: suffix, in: found.upperBound..<kernel.endIndex) == nil
++        else { throw invalid("the kernel does not list the firmware's shared cache once") }
++        let place = found.lowerBound - kernel.startIndex
++        func number(_ offset: Int) -> Int { try! Self.number(kernel, kernel.startIndex + offset, count: 2) }
++        var lists: [(start: Int, counts: [Int])] = []
++        for index in 0...65535 {
++            let start = place - directory - index * width
++            guard start >= 0 else { break }
++            var counts: [Int] = [], total = 0
++            while counts.count < 256, number(start + counts.count * 4 + 2) == total {
++                counts.append(number(start + counts.count * 4))
++                total += counts[counts.count - 1]
++            }
++            let first = counts.prefix(Int(old[0])).reduce(0, +)
++            guard counts.count == 256, start + directory + total * width <= kernel.count,
++                (first..<(first + counts[Int(old[0])])).contains(index)
++            else { continue }
++            lists.append((start, counts))
++        }
++        guard lists.count == 1, let list = lists.first else { throw invalid("the kernel's list has another layout") }
++        var position = kernel.startIndex + list.start + directory
++        var entries = try list.counts.map { count in
++            let bucket = (0..<count).map { kernel.subdata(in: (position + $0 * width)..<(position + ($0 + 1) * width)) }
++            guard zip(bucket, bucket.dropFirst()).allSatisfy({ $0.lexicographicallyPrecedes($1) }) else {
++                throw invalid("the kernel's list is not in order")
++            }
++            position += count * width
++            return bucket
++        }
++        entries[Int(old[0])].removeAll { $0 == suffix }
++        guard !entries[Int(new[0])].contains(Data(new.dropFirst())) else { throw invalid("the kernel lists the cache already") }
++        entries[Int(new[0])].append(Data(new.dropFirst()))
++        entries[Int(new[0])].sort { $0.lexicographicallyPrecedes($1) }
++        var header = Data(), content = Data(), index = 0
++        for bucket in entries {
++            for value in [bucket.count, index] { header.append(contentsOf: [UInt8(value & 255), UInt8(value >> 8)]) }
++            index += bucket.count
++            for entry in bucket { content.append(entry) }
++        }
++        let range = (kernel.startIndex + list.start)..<position
++        guard header.count + content.count == range.count else { throw invalid("the kernel's list would change its size") }
++        var result = kernel
++        result.replaceSubrange(range, with: header + content)
++        return result
++    }
++
+     /// 14G61's native table uses 256 sorted suffix buckets. Retain all stock
+     /// entries and lookup instructions; move only expanded buckets into
+     /// verified unused header space. Other kernels fail closed.
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6Packages.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6Packages.swift
+@@ -0,0 +1,33 @@
++// What finishes the installations of Cydia on the iPhone 5's iOS 9 (Cydia+iOS9): the IPSW's restore RAM disk with
++// it_packages as its restore program, and a file that starts it on the finished device.
++
++import Foundation
++
++public enum A6Packages {
++    /// Beside the device's kboot.bin, and started like it, with the same flash
++    public static let file = "kboot-packages.bin"
++    static let program = "it_packages"
++    /// What the script in place of dpkg writes to the serial port when Cydia asked it for something
++    public static let requested = "CYDIA PACKAGES QUEUED"
++    /// What it writes to the serial port at the end, before it turns the device off
++    public static let done = "PACKAGES DONE"
++
++    static func write(
++        decrypted: URL, kernel: Data, program: URL, identity: UnitIdentity, work: URL, to out: URL
++    ) throws {
++        let disk = work.appendingPathComponent("packages-ramdisk.hfs")
++        defer { try? FileManager.default.removeItem(at: disk) }
++        let writer = try A6RestoreBundle.copy(A6RestoreBundle.restoreRAMDisk(in: decrypted), to: disk, spare: 8 << 20)
++        do {
++            writer.owner = (0, 0)
++            try writer.put(contentsOf: program, at: A6RestoreBundle.program, mode: 0o755)
++            try writer.close()
++        } catch {
++            try? writer.close()
++            throw error
++        }
++        try KBoot.write(
++            decrypted: decrypted, to: out, identity: identity, bootArgs: A6Preparation.defaultBootArgs + " -v",
++            ramdisk: disk, kernelOverride: kernel)
++    }
++}
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6Preparation.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6Preparation.swift
+@@ -7,10 +7,13 @@
+     /// setting already used by its restore path and earlier normal profiles.
+     public static let defaultBootArgs = KBoot.defaultBootArgs + " amfi_get_out_of_my_way=1"
+ 
++    /// The file in volumes' `out` with A6GuestAssets.cacheDirectory, for the versions that need it.
++    static let stockCache = "stock-cache"
++
+     nonisolated(nonsending) public static func volumes(
+         ipsw: URL, decrypted: URL, helpers: URL, out: URL,
+         language: String? = nil, keyboards: [String]? = nil, fit: FitCheck.Log = FitCheck.Log(),
+-        seed: String? = nil, setupFinished: Date? = nil,
++        seed: String? = nil, setupFinished: Date? = nil, skipSetup: Bool = true, cydia: URL? = nil,
+         log: (String) -> Void = { _ in }
+     ) async throws -> SystemEdits.Result {
+         let fm = FileManager.default
+@@ -25,9 +28,11 @@
+         options.appsync = false
+         options.guestTools = false
+         options.seal = false
+-        options.skipSetup = true
++        options.skipSetup = skipSetup
+         options.nativeGestaltActivation = true
+         options.locationServicesEnabled = true
++        options.jailbreak = cydia != nil
++        options.cydia = cydia
+         options.language = language
+         options.keyboards = keyboards
+         options.setupFinished = setupFinished
+@@ -37,6 +42,10 @@
+             options: options, helpers: helpers, firmwareArch: "armv7s",
+             kernel: Data(contentsOf: decrypted.appendingPathComponent("kernelcache.mach")), fit: fit, log: log)
+         let writer = try HFSPlusWriter(result.system)
++        if SystemEdits.majorVersion(writer) == 9, SystemEdits.build(writer) != "13A344" {
++            // for A6GuestAssets, before SideloadTools changes the cache
++            try A6GuestAssets.cacheDirectory(in: result.system).write(to: out.appendingPathComponent(stockCache))
++        }
+         writer.owner = (0, 0)
+         do {
+             let build =
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6RestoreBundle.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6RestoreBundle.swift
+@@ -16,6 +16,8 @@
+         public var seedBaseSystem: URL?
+         public var activationPlan: URL?
+         public var guestAssetsSystem: URL?
++        /// For A6GuestAssets.prepare
++        public var stockCache: Data?
+         public var extraBootArgs = ""
+         public init(decrypted: URL, initializer: URL) {
+             self.decrypted = decrypted
+@@ -32,12 +34,67 @@
+         log: (String) -> Void = { _ in }
+     ) throws -> [A6GuestAssets.Asset]? {
+         let dec = i.decrypted
+-        let files = try FileManager.default.contentsOfDirectory(atPath: dec.path)
++        let source = try restoreRAMDisk(in: dec)
++        let rd = work.appendingPathComponent("restore-ramdisk.hfs")
++        let writer = try copy(source, to: rd, spare: 32 << 20, atLeast: 64 << 20)
++        do {
++            writer.owner = (0, 0)
++            try writer.put(contentsOf: i.initializer, at: program, mode: 0o755)
++            if let dataSeed = i.dataSeed { try stageSeed(dataSeed, base: i.seedBaseSystem, into: writer) }
++            if let activationPlan = i.activationPlan {
++                guard let worker = i.mobileGestalt else {
++                    throw FirmwareError(.internal, "An activation plan needs the MobileGestalt worker")
++                }
++                let workerData = try Data(contentsOf: worker)
++                try A6RestoreCache.validate(
++                    plan: Data(contentsOf: activationPlan),
++                    originalLibrary: source.contents(source.record(at: "usr/lib/libMobileGestalt.dylib")),
++                    helper: workerData)
++                writer.owner = (0, 0)
++                try writer.put(workerData, at: "usr/local/bin/it_mobilegestalt", mode: 0o755)
++                try writer.makeDirectory("usr/local/share/qemu", mode: 0o755)
++                try writer.put(
++                    contentsOf: activationPlan, at: "usr/local/share/qemu/activation-plan.plist", mode: 0o644)
++            }
++            try writer.close()
++        } catch {
++            try? writer.close()
++            throw error
++        }
++        let originalKernel = try Data(contentsOf: dec.appendingPathComponent("kernelcache.mach"))
++        let assets = try i.guestAssetsSystem.map {
++            try A6GuestAssets.prepare(kernel: originalKernel, system: $0, restoreRAMDisk: rd, stockCache: i.stockCache)
++        }
++        var restoreKernel = assets?.kernel
++        if i.factoryFormat {
++            let version =
++                try PropertyListSerialization.propertyList(
++                    from: source.contents(source.record(at: "System/Library/CoreServices/SystemVersion.plist")),
++                    format: nil) as? [String: Any]
++            guard let build = version?["ProductBuildVersion"] as? String else {
++                throw FirmwareError(.unsupported, "Native restore build identity missing")
++            }
++            restoreKernel = try A6RestoreKernel.prepare(restoreKernel ?? originalKernel, build: build, log: log)
++        }
++        try KBoot.write(
++            decrypted: dec, to: work.appendingPathComponent("kboot-restore.bin"), identity: identity,
++            bootArgs: A6Preparation.defaultBootArgs + " -v" + (i.factoryFormat ? " nand-enable-reformat=1" : "")
++                + i.extraBootArgs,
++            ramdisk: rd, kernelOverride: restoreKernel)
++        return assets?.assets
++    }
++
++    /// The program that the RAM disk starts
++    static let program = "usr/local/bin/restored_external"
++
++    /// The IPSW's own restore RAM disk
++    static func restoreRAMDisk(in decrypted: URL) throws -> HFSPlusVolume {
++        let files = try FileManager.default.contentsOfDirectory(atPath: decrypted.path)
+             .filter { $0.hasSuffix("-ramdisk.dmg") }.sorted()
+         // Update ramdisks can sort before restore ramdisks. Select the
+         // original native restore service, never an arbitrary filename.
+         let restoreCandidates = try files.compactMap { name -> HFSPlusVolume? in
+-            let candidate = try HFSPlusVolume(dec.appendingPathComponent(name))
++            let candidate = try HFSPlusVolume(decrypted.appendingPathComponent(name))
+             guard (try? candidate.record(at: "usr/local/bin/restored_external")) != nil else { return nil }
+             let hasJob =
+                 (try? candidate.record(at: "System/Library/LaunchDaemons/com.apple.restored_external.plist")) != nil
+@@ -59,7 +116,13 @@
+                 .unsupported, "Expected exactly one native restored_external RAM disk, found \(restoreCandidates.count)"
+             )
+         }
+-        let rd = work.appendingPathComponent("restore-ramdisk.hfs")
++        return source
++    }
++
++    /// A copy of the RAM disk with room for more, still open
++    static func copy(
++        _ source: HFSPlusVolume, to destination: URL, spare: Int, atLeast minimum: Int = 0
++    ) throws -> HFSPlusWriter {
+         let paths = try source.paths().sorted {
+             $0.path.split(separator: "/").count < $1.path.split(separator: "/").count
+         }
+@@ -70,9 +133,9 @@
+             total + (item.record.kind == .file ? try source.size(item.record) : 0)
+         }
+         let mib = 1 << 20
+-        let ramdiskBytes = max(64 << 20, ((Int(fileBytes) + mib - 1) / mib + 32) * mib)
+-        try HFSPlusWriter.makeHFS(rd, size: Int64(ramdiskBytes), name: "Restore", journaled: false)
+-        let writer = try HFSPlusWriter(rd)
++        let bytes = max(minimum, (Int(fileBytes) + mib - 1) / mib * mib + spare)
++        try HFSPlusWriter.makeHFS(destination, size: Int64(bytes), name: "Restore", journaled: false)
++        let writer = try HFSPlusWriter(destination)
+         do {
+             for item in paths {
+                 let p = item.path
+@@ -87,50 +150,11 @@
+                     try writer.put(source.contents(r), at: p, mode: r.mode & 0o7777)
+                 }
+             }
+-            writer.owner = (0, 0)
+-            try writer.put(contentsOf: i.initializer, at: "usr/local/bin/restored_external", mode: 0o755)
+-            if let dataSeed = i.dataSeed { try stageSeed(dataSeed, base: i.seedBaseSystem, into: writer) }
+-            if let activationPlan = i.activationPlan {
+-                guard let worker = i.mobileGestalt else {
+-                    throw FirmwareError(.internal, "An activation plan needs the MobileGestalt worker")
+-                }
+-                let workerData = try Data(contentsOf: worker)
+-                try A6RestoreCache.validate(
+-                    plan: Data(contentsOf: activationPlan),
+-                    originalLibrary: source.contents(source.record(at: "usr/lib/libMobileGestalt.dylib")),
+-                    helper: workerData)
+-                writer.owner = (0, 0)
+-                try writer.put(workerData, at: "usr/local/bin/it_mobilegestalt", mode: 0o755)
+-                try writer.makeDirectory("usr/local/share/qemu", mode: 0o755)
+-                try writer.put(
+-                    contentsOf: activationPlan, at: "usr/local/share/qemu/activation-plan.plist", mode: 0o644)
+-            }
+-            try writer.close()
++            return writer
+         } catch {
+             try? writer.close()
+             throw error
+         }
+-        let originalKernel = try Data(contentsOf: dec.appendingPathComponent("kernelcache.mach"))
+-        let assets = try i.guestAssetsSystem.map {
+-            try A6GuestAssets.prepare(kernel: originalKernel, system: $0, restoreRAMDisk: rd)
+-        }
+-        var restoreKernel = assets?.kernel
+-        if i.factoryFormat {
+-            let version =
+-                try PropertyListSerialization.propertyList(
+-                    from: source.contents(source.record(at: "System/Library/CoreServices/SystemVersion.plist")),
+-                    format: nil) as? [String: Any]
+-            guard let build = version?["ProductBuildVersion"] as? String else {
+-                throw FirmwareError(.unsupported, "Native restore build identity missing")
+-            }
+-            restoreKernel = try A6RestoreKernel.prepare(restoreKernel ?? originalKernel, build: build, log: log)
+-        }
+-        try KBoot.write(
+-            decrypted: dec, to: work.appendingPathComponent("kboot-restore.bin"), identity: identity,
+-            bootArgs: A6Preparation.defaultBootArgs + " -v" + (i.factoryFormat ? " nand-enable-reformat=1" : "")
+-                + i.extraBootArgs,
+-            ramdisk: rd, kernelOverride: restoreKernel)
+-        return assets?.assets
+     }
+ 
+     /// FirmwareKit's Data additions under usr/local/share/qemu/data-seed: the prepared Data volume less what the
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6RestoreCache.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/A6/A6RestoreCache.swift
+@@ -17,7 +17,7 @@
+         }
+         guard let p = try PropertyListSerialization.propertyList(from: plan, format: nil) as? [String: Any],
+             let build = p["Build"] as? String,
+-            ["12A365", "13A344", "14G61"].contains(build),
++            ["12A365", "13A344", "14G61"].contains(build) || A6Builds.ios9[build] != nil,
+             let overrides = p["Overrides"] as? [String: Any], !overrides.isEmpty,
+             overrides.count <= 32,
+             overrides.values.allSatisfy({
+@@ -35,7 +35,8 @@
+             ? librarySHA256
+             : build == "13A344"
+                 ? ios9LibrarySHA256
+-                : "869ca5ca3830a9d67076ff45e593a06362d9e988e3d805ece2cd479944c4f3f2"
++                : A6Builds.ios9[build]?.mobileGestalt
++                    ?? "869ca5ca3830a9d67076ff45e593a06362d9e988e3d805ece2cd479944c4f3f2"
+         guard Preparer.sha256(originalLibrary) == expected else {
+             throw invalid("unrecognized original MobileGestalt library")
+         }
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/Archive/Archive.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/Archive/Archive.swift
 @@ -66,7 +66,7 @@
@@ -214,7 +624,29 @@
                  punched += to - from
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/N42/N42Recipe.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/N42/N42Recipe.swift
-@@ -55,7 +55,7 @@
+@@ -22,7 +22,10 @@
+     /// The first normal boot, run here: iOS's data migration (a progress bar under the logo) takes minutes in the
+     /// emulator, past the app's boot budget, so the device's first Start would read as a failed boot.
+     let needsSeal = true
+-    let shipped = ["kboot.bin"]
++    var shipped: [String] { ["kboot.bin"] + (hasCydia ? [A6Packages.file] : []) }
++    private var hasCydia: Bool { recipe.options["jailbreak"] == true }
++    /// Setup is skipped unless the options ask for it.
++    private var skipsSetup: Bool { recipe.options["skip_setup"] ?? true }
+     static let restoreStep = "Restoring the flash"
+     /// What check() requires in --guest-tools besides the volumes' helpers.
+     static let initializer = "it_initialize", mobileGestalt = "it_mobilegestalt"
+@@ -45,6 +48,9 @@
+     var restoreTimeout: Double = 1200
+     /// The first boot's limit: 14G61's migration lit SpringBoard after 380-430 s at a host load of 5, 800 s at 30.
+     var firstBootTimeout: Double = 2400
++    /// iOS 9's CommCenter can lock itself up while the migration waits for its answer, and then nothing goes on. That is
++    /// a matter of timing, and the migration goes on with the next start. So the first one ends after this time.
++    var firstTryTimeout: Double = 1500
+ 
+     init(_ o: Preparer.Options) throws {
+         guard let recipe = o.entry.recipe else { throw FirmwareError(.unsupported, "\(o.entry.id): no recipe") }
+@@ -55,7 +61,7 @@
          guard recipe.storage == "16g", recipe.boot ?? "kboot" == "kboot" else {
              throw FirmwareError(.unsupported, "\(c.e.id): storage \(recipe.storage), boot \(recipe.boot ?? "none")")
          }
@@ -223,12 +655,87 @@
              throw FirmwareError(
                  .internal,
                  "the restore boot needs --helper (LightTouchDevice); got \(c.o.helper?.path ?? "none")"
-@@ -251,10 +251,11 @@
+@@ -67,11 +73,14 @@
+             throw FirmwareError(.internal, "\(helper.lastPathComponent)'s emulator library has no machine for n42ap")
+         }
+         self.hardware = hardware
+-        let missing = [
++        var programs = [
+             Self.initializer, Self.mobileGestalt, "launchd-cache-template", "it_agent", "httpget-armv7",
+             "itproxy-armv7", "ittrust-armv7", "libappsync.dylib"
+         ]
+-        .filter { !FileManager.default.fileExists(atPath: c.o.guestTools.appendingPathComponent($0).path) }
++        if hasCydia { programs.append(A6Packages.program) }
++        let missing = programs.filter {
++            !FileManager.default.fileExists(atPath: c.o.guestTools.appendingPathComponent($0).path)
++        }
+         guard missing.isEmpty else {
+             throw FirmwareError(
+                 .internal, "--guest-tools \(c.o.guestTools.path) lacks \(missing.joined(separator: ", "))")
+@@ -108,6 +117,8 @@
+             // the same seed and build, the same files: Setup finished on the build's release day
+             seed: c.seed,
+             setupFinished: c.e.released.flatMap { ISO8601DateFormatter().date(from: $0 + "T12:00:00Z") },
++            skipSetup: skipsSetup,
++            cydia: hasCydia ? c.cydia : nil,
+             log: c.log
+         )
+         let fm = FileManager.default
+@@ -143,17 +154,26 @@
+         let plan = try records.filled("the volume records").appendingPathComponent("activation-plan.plist")
+         inputs.activationPlan = fm.fileExists(atPath: plan.path) ? plan : nil
+         inputs.guestAssetsSystem = vols.system
++        let stockCache = try? Data(
++            contentsOf: records.filled("the volume records").appendingPathComponent(A6Preparation.stockCache))
++        inputs.stockCache = stockCache
+         try A6RestoreBundle.write(inputs, work: work, identity: ident, log: c.log)
+         restoreRamdisk = "restore-ramdisk.hfs"
+         // the normal boot's kernel, while the System image is here to read the staged helpers from
+         let assets = try A6GuestAssets.prepare(
+             kernel: Data(contentsOf: c.decFile("kernelcache.mach"), options: .alwaysMapped),
+-            system: vols.system
++            system: vols.system, stockCache: stockCache
+         )
+         try KBoot.write(
+             decrypted: c.decrypted(), to: c.file("kboot.bin"), identity: ident, bootArgs: Self.bootArgs,
+             kernelOverride: assets.kernel, rootDevice: "disk0s1"
+         )
++        if hasCydia {
++            try A6Packages.write(
++                decrypted: c.decrypted(), kernel: assets.kernel,
++                program: c.o.guestTools.appendingPathComponent(A6Packages.program), identity: ident,
++                work: work, to: c.file(A6Packages.file))
++        }
+         try? fm.removeItem(at: vols.system)
+         try? fm.removeItem(at: vols.data)
+ 
+@@ -218,6 +238,13 @@
+     /// SpringBoard is up, then the guest's own shutdown (the machine's powerdown, through the agent's halt), so the
+     /// store keeps the migration done and a clean FTL. Fails unless the guest halted by itself after SpringBoard.
+     func seal(_ c: Recipe.Context) throws {
++        if try start(c, timeout: firstTryTimeout, isLast: false) { return }
++        c.log("first boot: no Home screen after \(Int(firstTryTimeout)) s, starting once more")
++        _ = try start(c, timeout: firstBootTimeout, isLast: true)
++    }
++
++    /// Whether the Home screen came up, and the guest then halted by itself.
++    private func start(_ c: Recipe.Context, timeout: Double, isLast: Bool) throws -> Bool {
+         let serial = c.work.appendingPathComponent("seal.log")
+         var options = machineOptions
+         var phone = BootRecipe.IPad(
+@@ -246,17 +273,20 @@
+             serial: serial,
+             stop: nil,
+             powerdown: (Self.firstBootDone, 30),
+-            timeout: firstBootTimeout,
++            timeout: timeout,
+             work: c.work,
              grants: [.init(c.o.out, .readWrite)],
              log: c.log
          )
 -        guard r.exited, text.contains(Self.firstBootDone) else {
 +        let done = r.marker || text.contains(Self.firstBootDone)
++        if !done, !isLast { return false }
 +        guard r.exited, done else {
              throw FirmwareError(
                  .oneshotFailed,
@@ -236,7 +743,19 @@
 +                "first boot: \(done ? "no clean halt" : "no Home screen") after \(Int(r.seconds)) s"
              )
          }
++        return true
      }
+ 
+     func lock(_ c: Recipe.Context) throws -> [String: Any] {
+@@ -269,7 +299,7 @@
+                 "restore_ramdisk": restoreRamdisk.map { $0 as Any } ?? NSNull()
+             ],
+             "outputs": ["nand": ["files": c.nandHashes], "kboot": try Recipe.fileRecord(c, "kboot.bin")],
+-            "skip_setup": true,
++            "skip_setup": skipsSetup,
+             // the agent is in the image (SideloadTools), as the iPod touch 2G's (N72Board): no guest package carries it
+             "derived": ["guest_tools": "installed"],
+             "machine": machineOptions
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45FTL+Repair.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45FTL+Repair.swift
 @@ -0,0 +1,265 @@
@@ -973,6 +1492,155 @@
          else { throw SandboxPatch.Error.notMachO }
          let base = lowest & 0xF000_0000
          bytes = b
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/Activation.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/Activation.swift
+@@ -203,17 +203,23 @@
+     /// Stage the already-qualified N42 data-only routes for a new device.
+     /// No opaque cache is manufactured here: the native initializer must
+     /// generate and verify it before a normal boot is permitted.
+-    public static func nativeGestaltPlan(component: Data, build: String) -> Result? {
++    /// `path` is where the component is, if not where 14G61 and the versions before it have it.
++    public static func nativeGestaltPlan(component: Data, build: String, path: String? = nil) -> Result? {
+         let known = [
+             "12A365": "1a2ea9ac54a5b7685cc70292a722762f4007c5cd493f85feb00738697756c513",
+             "13A344": "6f09a4c6cfc1738db32b6065c0f05d11d1604a57f5652ccb6b47d556ab3567f7",
+             "14G61": "0261d2d149140ce0c7d290dc7e33a454168e6f5a2c424122af27da38e92ef753"
+         ]
+-        guard let expected = known[build], Preparer.sha256(component) == expected,
++        let path =
++            path
++            ?? (build == "14G61"
++                ? "usr/libexec/mobileactivationd"
++                : "System/Library/PrivateFrameworks/MobileActivation.framework/Support/mobactivationd")
++        guard let expected = known[build] ?? A6Builds.ios9[build]?.activation, Preparer.sha256(component) == expected,
+             component.range(of: Data("ShouldHactivate\0".utf8)) != nil,
+             component.range(
+                 of: Data(
+-                    (build == "14G61"
++                    (path.hasSuffix("/mobileactivationd")
+                         ? "Hactivation is enabled, short circuiting activation state to Activated."
+                         : "Short circuiting activation state to Activated").utf8)) != nil
+         else { return nil }
+@@ -221,9 +227,7 @@
+         return Result(
+             inputSHA256: hash, outputSHA256: hash,
+             gestaltOverrides: ["a6vjPkzcRjrsXmniFsm0dg": true],
+-            component: build == "14G61"
+-                ? "usr/libexec/mobileactivationd"
+-                : "System/Library/PrivateFrameworks/MobileActivation.framework/Support/mobactivationd",
++            component: path,
+             nativeCacheRequired: true)
+     }
+ 
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/Cydia+iOS9.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/Cydia+iOS9.swift
+@@ -0,0 +1,106 @@
++// Cydia on iOS 9. Its system volume can't be written while it runs, and that stays so. So /usr/bin/dpkg is a script that
++// keeps what Cydia asks for, and the real one, beside it, does that the next time the device is prepared to start: the
++// restore RAM disk mounts the system volume for writing, as a restore does (A6Packages).
++
++import Foundation
++
++extension SystemEdits {
++    enum CydiaIOS9 {
++        static let dpkg = "usr/bin/dpkg", realDpkg = "usr/bin/dpkg.device"
++        static let startup = "Library/LaunchDaemons/com.saurik.Cydia.Startup.plist"
++        static let diversions = "private/var/lib/dpkg/diversions"
++        /// Has a folder for each request: its arguments, one a line, and the packages that they name.
++        static let queue = "private/var/lib/cydia-queue"
++        static let installer = "usr/libexec/cydia/install-queue"
++
++        static let script = """
++            #!/bin/bash
++            # Stands in for dpkg, which can't write to the system volume while the device runs. Requests that change
++            # something wait in the queue for the next start; everything else goes to dpkg as it is.
++            real=/\(realDpkg)
++            queue=/\(queue)
++            changes=
++            args=()
++            skip=
++            for arg in "$@"; do
++                if [[ -n $skip ]]; then skip=; continue; fi
++                case "$arg" in
++                    --status-fd) skip=1; continue;;
++                    --status-fd=*) continue;;
++                    -i|--install|--unpack|--configure|-r|--remove|-P|--purge|--triggers-only|-A|--record-avail) changes=1;;
++                esac
++                args+=("$arg")
++            done
++            if [[ -z $changes || -n $DPKG_DEVICE_IS_OFF ]]; then exec "$real" "$@"; fi
++
++            request=$(printf '%s/%05d' "$queue" $(($(ls "$queue" 2>/dev/null | wc -l) + 1)))
++            mkdir -p "$request" || exit 2
++            for arg in "${args[@]}"; do
++                if [[ $arg == *.deb && -f $arg ]]; then
++                    cp "$arg" "$request/" || exit 2
++                    echo "Waiting for the next start: ${arg##*/}"
++                    arg="$request/${arg##*/}"
++                fi
++                printf '%s\\n' "$arg" >>"$request/args.new"
++            done
++            mv "$request/args.new" "$request/args"
++            sync
++            echo "\(A6Packages.requested)" >/dev/console 2>/dev/null
++            if [[ $CYDIA ]]; then
++                echo "This is done when the device starts the next time."
++                cydia=($CYDIA)
++                echo "finish:reboot" >&${cydia[0]}
++            fi
++            exit 0
++
++            """
++    }
++
++    /// it_packages runs this with the system volume as its root, while it can be written.
++    static let cydiaQueueScript = """
++        #!/bin/bash
++        shopt -s nullglob
++        cd /
++        result=0
++        for request in /\(CydiaIOS9.queue)/*/; do
++            if [[ -f $request/args ]]; then
++                args=()
++                while IFS= read -r arg; do args+=("$arg"); done <"$request/args"
++                echo "PACKAGES ${args[*]}"
++                /\(CydiaIOS9.realDpkg) "${args[@]}" </dev/null || result=$?
++            fi
++            rm -rf "$request"
++        done
++        # Has Cydia's job look for new apps at the next start.
++        rm -f /var/lib/cydia/firmware.ver
++        exit $result
++
++        """
++
++    /// Cydia, its job for launchd, and the script in place of dpkg.
++    static func installCydiaIOS9(_ v: any VolumeFiles, bootstrap: URL) throws -> (
++        line: String, root: [String], mobile: [String], modes: [(path: String, mode: UInt16)]
++    ) {
++        var cydia = try installCydia(v, bootstrap: bootstrap)
++        typealias C = CydiaIOS9
++        // launchd only knows the jobs in its cache, which SideloadTools brings up to date.
++        guard var job = v.plist(at: C.startup) as? [String: Any] else {
++            throw FirmwareError(.internal, "Cydia bootstrap: no \(C.startup)")
++        }
++        job["ExecuteAllowed"] = true
++        let path = daemons + "/" + (C.startup as NSString).lastPathComponent
++        try v.put(PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0), at: path, mode: 0o644)
++        try v.remove(C.startup)
++        cydia.root.removeAll { $0 == C.startup }
++
++        try v.put(v.contents(at: C.dpkg), at: C.realDpkg, mode: 0o755)
++        try v.put(Data(C.script.utf8), at: C.dpkg, mode: 0o755)
++        try v.put(Data(cydiaQueueScript.utf8), at: C.installer, mode: 0o755)
++        // An update of dpkg then writes beside the script, not over it.
++        let known = (try? v.contents(at: C.diversions)) ?? Data()
++        try v.put(known + Data("/\(C.dpkg)\n/\(C.realDpkg)\n:\n".utf8), at: C.diversions, mode: 0o644)
++        try v.makeDirectory(C.queue)
++        cydia.root += [path, C.realDpkg, C.installer, C.diversions, C.queue]
++        return cydia
++    }
++}
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/Cydia.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/Cydia.swift
 @@ -38,11 +38,11 @@
@@ -1093,6 +1761,63 @@
 -    }
 +    #endif
  }
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/FinishedSetup.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/FinishedSetup.swift
+@@ -106,7 +106,9 @@
+                 buddy["AssistantPresented"] = true
+                 buddy["Passcode4Presented"] = true
+                 buddy["PBDiagnostics2Presented"] = true
+-                buddy["SetupVersion"] = 9
++                // Setup runs again where this is less than its own version, _BYBuddyCurrentVersion of SetupAssistant:
++                // 9 in 9.0, and 10 in 9.3.5.
++                buddy["SetupVersion"] = 10
+             }
+             if major == 10 {
+                 // 14G61's native BYBuddyIOSCurrentVersion is 10; its qualified
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/LaunchdCache.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/LaunchdCache.swift
+@@ -22,8 +22,7 @@
+     }
+ 
+     static func refresh(_ v: any VolumeFiles, jobs: [String], helpers: URL) throws {
+-        if v.plist(at: "System/Library/CoreServices/SystemVersion.plist")?["ProductBuildVersion"] as? String == "13A344"
+-        {
++        if SystemEdits.majorVersion(v) == 9 {
+             var replacements: [String: Data] = [:]
+             var removals: [String] = []
+             for job in jobs {
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/SideloadTools.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/SideloadTools.swift
+@@ -5,9 +5,7 @@
+     public static func install(system: URL, helpers: URL) throws {
+         let v = try HFSPlusWriter(system)
+         v.owner = (0, 0)
+-        let nativeIOS9 =
+-            v.plist(at: "System/Library/CoreServices/SystemVersion.plist")?["ProductBuildVersion"] as? String
+-            == "13A344"
++        let nativeIOS9 = SystemEdits.majorVersion(v) == 9
+         _ = try SystemEdits.installAppSync(
+             v, helper: helpers.appendingPathComponent(SystemEdits.Helpers.appsync),
+             cache: ["armv7s", "armv7"].map(SystemEdits.dyldCache).first(where: v.exists)
+@@ -50,7 +48,7 @@
+         // There must only be one clipboard/agent owner.
+         let old = "System/Library/LaunchDaemons/com.qemu.it-pbd.plist"
+         if v.exists(old) { try v.remove(old) }
+-        // 13A344's launchd filters the job's DYLD_INSERT_LIBRARIES: appsync-launch sets it and execs installd.
++        // iOS 9's launchd filters the job's DYLD_INSERT_LIBRARIES: appsync-launch sets it and execs installd.
+         if nativeIOS9, let job = SystemEdits.installdJobs.first(where: v.exists) {
+             try SystemEdits.rewritePlist(v, job) { job in
+                 guard let arguments = job["ProgramArguments"] as? [String], !arguments.isEmpty else {
+@@ -72,7 +70,8 @@
+                 "System/Library/LaunchDaemons/com.qemu.it-pbd.plist",
+                 "System/Library/LaunchDaemons/com.apple.SpringBoard.plist",
+                 "System/Library/LaunchDaemons/com.apple.mobile.installd.plist",
+-                "System/Library/LaunchDaemons/com.apple.installd.plist"
++                "System/Library/LaunchDaemons/com.apple.installd.plist",
++                "System/Library/LaunchDaemons/com.saurik.Cydia.Startup.plist"
+             ], helpers: helpers)
+         try v.close()
+     }
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/SystemEdits.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/SystemEdits.swift
 @@ -60,6 +60,8 @@
@@ -1112,7 +1837,48 @@
          var mobileOwned: [String] = []
          var productMajor = 0
          var productVersion: String?
-@@ -431,12 +434,21 @@
+@@ -368,12 +371,20 @@
+             }
+             if o.jailbreak {
+                 guard let bootstrap = o.cydia else { throw FirmwareError(.internal, "jailbreak: no Cydia bootstrap") }
+-                let jb = try installJailbreak(v, bootstrap: bootstrap, typeinBySubstrate: hasTypeIn)
+-                log(jb.afc2)
+-                log(jb.cydia)
+-                rootOwned += jb.root
+-                mobileOwned += jb.mobile
+-                rootModes += jb.modes
++                if majorVersion(v) == 9 {
++                    let cydia = try installCydiaIOS9(v, bootstrap: bootstrap)
++                    log(cydia.line)
++                    rootOwned += cydia.root
++                    mobileOwned += cydia.mobile
++                    rootModes += cydia.modes
++                } else {
++                    let jb = try installJailbreak(v, bootstrap: bootstrap, typeinBySubstrate: hasTypeIn)
++                    log(jb.afc2)
++                    log(jb.cydia)
++                    rootOwned += jb.root
++                    mobileOwned += jb.mobile
++                    rootModes += jb.modes
++                }
+             }
+             for j in jobs { try v.put(contentsOf: try helper(j), at: daemons + "/" + j, mode: 0o644) }  // host file
+             for (job, label) in quietJobs {
+@@ -391,11 +402,11 @@
+                 let build =
+                     v.plist(at: "System/Library/CoreServices/SystemVersion.plist")?["ProductBuildVersion"] as? String
+                 let daemon =
+-                    build == "14G61"
++                    v.exists("usr/libexec/mobileactivationd")
+                     ? "usr/libexec/mobileactivationd"
+                     : "System/Library/PrivateFrameworks/MobileActivation.framework/Support/mobactivationd"
+                 if o.nativeGestaltActivation, let build, let component = try? v.contents(at: daemon),
+-                    let plan = Activation.nativeGestaltPlan(component: component, build: build)
++                    let plan = Activation.nativeGestaltPlan(component: component, build: build, path: daemon)
+                 {
+                     result.activation = plan
+                     log("Activation requires native MobileGestalt cache initialization before normal boot")
+@@ -431,12 +442,21 @@
                  ["usr/local", "usr/local/bin", "usr/local/lib"].filter { v.exists($0) }
                  + jobs.map { daemons + "/" + $0 } + tools.map(\.path)
  
@@ -1134,7 +1900,7 @@
          let owners = try sys.owners(under: "private/var")
          let dated = try sys.normalize(after: newest, to: newest)
          log("system volume: \(n) catalog records set to root, \(dated) dated as of the IPSW's newest file")
-@@ -824,12 +836,10 @@
+@@ -824,12 +844,10 @@
      }
  
      /// preferences.plist: the AirPort service on en0 (the unit's own shape) carrying the proxy PAC, first.
@@ -1150,7 +1916,7 @@
      }
      /// What the /private/var skeleton gets before it becomes the data volume: the web proxy, the language, Setup finished, the data
      /// ark. Nothing for timed, dated or not: a dated machine's network answers NTP in the device's own time (qemu-ios
-@@ -848,6 +858,7 @@
+@@ -848,6 +866,7 @@
      ) throws {
          let sc = skeleton.appendingPathComponent("preferences/SystemConfiguration")
          if o.webProxy { try seedPlist(sc.appendingPathComponent("preferences.plist"), wifiProxyPrefs) }
@@ -1158,7 +1924,7 @@
          let language = try seedLanguage(
              MountedVolume(root: skeleton),
              "",
-@@ -929,6 +940,33 @@
+@@ -929,6 +948,33 @@
          return result
      }
  
@@ -1192,7 +1958,18 @@
      static func wifiProxyPrefs(_ d: NSMutableDictionary) {
          let svc = dict(
              dict(d, "NetworkServices"),
-@@ -1047,7 +1085,7 @@
+@@ -1003,6 +1049,10 @@
+     static func mkdirs(_ url: URL) throws { try DevicePath.mkdirs(url) }
+     static func permissions(_ url: URL) throws -> mode_t { try DevicePath.permissions(url) }
+ 
++    static func build(_ v: any VolumeFiles) -> String? {
++        v.plist(at: "System/Library/CoreServices/SystemVersion.plist")?["ProductBuildVersion"] as? String
++    }
++
+     /// The volume's iOS major version (SystemVersion.plist), 0 when unknown.
+     static func majorVersion(_ v: any VolumeFiles) -> Int {
+         let plist = v.plist(at: "System/Library/CoreServices/SystemVersion.plist")
+@@ -1047,7 +1097,7 @@
      /// `keepingExisting` (tar -k): whatever is at a name already, a link included, stays as it is; only into a folder
      /// that is there does the copy go on.
      static func copyTree(_ src: URL, _ dst: URL, keepingExisting: Bool = false) throws {
@@ -1201,7 +1978,7 @@
              guard let st = try DevicePath.status(src) else { throw DevicePath.failure("copy", src, ENOENT) }
              if keepingExisting, let there = try DevicePath.kind(dst) {
                  guard there == S_IFDIR, st.st_mode & S_IFMT == S_IFDIR else { return }
-@@ -1075,7 +1113,7 @@
+@@ -1075,7 +1125,7 @@
                  try put(DevicePath.read(src), dst)
              }
              try DevicePath.setPermissions(dst, st.st_mode & 0o7777)
@@ -1410,6 +2187,18 @@
 +        func terminate() {}
 +    }
 +#endif
+--- a/Packages/FirmwareKit/Tests/FirmwareKitTests/A6Setup9Tests.swift
++++ b/Packages/FirmwareKit/Tests/FirmwareKitTests/A6Setup9Tests.swift
+@@ -19,7 +19,8 @@
+     @Test func seedsNativeSetupCompletionPredicates() throws {
+         let seeds = SystemEdits.finishedSetup(major: 9, language: "en", locale: "en_US", productVersion: "9.0")
+         let buddy = try #require(seeds.first { $0.path == SystemEdits.purpleBuddy }?.keys)
+-        #expect(buddy["SetupVersion"] as? Int == 9)
++        // 9.3.5 asks for 10, and 9.0 only for more than 8.
++        #expect(buddy["SetupVersion"] as? Int == 10)
+         for key in [
+             "AppleIDPB9Presented", "Passcode4Presented", "PBDiagnostics2Presented", "AssistantPresented", "SetupDone",
+             "SetupFinishedAllSteps"
 --- a/Packages/FirmwareKit/Tests/FirmwareKitTests/JailbreakTests.swift
 +++ b/Packages/FirmwareKit/Tests/FirmwareKitTests/JailbreakTests.swift
 @@ -268,6 +268,21 @@
@@ -1434,6 +2223,64 @@
      @Test func cydiaLandsBesideTheFirmwaresOwnFiles() throws {
          let dir = fm.temporaryDirectory.appendingPathComponent("ltm-cydia-\(UUID().uuidString)")
          defer { TemporaryTrees.remove(dir) }
+@@ -301,6 +316,57 @@
+         )
+     }
+ 
++    /// iOS 9's system volume can't be written while it runs: a script in place of dpkg keeps the requests that change
++    /// something, and answers the others.
++    @Test func iOS9KeepsPackagesForTheNextStart() throws {
++        typealias C = SystemEdits.CydiaIOS9
++        let dir = fm.temporaryDirectory.appendingPathComponent("ltm-cydia-\(UUID().uuidString)")
++        defer { TemporaryTrees.remove(dir) }
++        let m = try firmware(in: dir, prefs: nil)
++        let volume = MountedVolume(root: m)
++        try volume.put(Data("dpkg".utf8), at: C.dpkg, mode: 0o755)
++        try volume.put(
++            PropertyListSerialization.data(fromPropertyList: ["Label": "Startup"], format: .xml, options: 0),
++            at: C.startup, mode: 0o644)
++        let r = try SystemEdits.installCydiaIOS9(volume, bootstrap: try bootstrap(in: dir))
++        #expect(try String(decoding: volume.contents(at: C.realDpkg), as: UTF8.self) == "dpkg")
++        #expect(try String(decoding: volume.contents(at: C.diversions), as: UTF8.self).contains("/\(C.realDpkg)\n"))
++        let job = SystemEdits.daemons + "/com.saurik.Cydia.Startup.plist"
++        #expect((volume.plist(at: job) as? [String: Any])?["ExecuteAllowed"] as? Bool == true)
++        #expect(!fm.fileExists(atPath: m.appendingPathComponent(C.startup).path))
++        for path in [C.realDpkg, C.installer, C.queue, job] { #expect(r.root.contains(path), "\(path) is root's") }
++        #expect(!r.root.contains(C.startup))
++
++        // The same scripts, with the volume's paths in place of the device's
++        func run(_ path: String, _ arguments: [String]) throws -> String {
++            var text = try String(decoding: volume.contents(at: path), as: UTF8.self)
++            for path in [C.realDpkg, C.queue] {
++                text = text.replacingOccurrences(of: "/" + path, with: m.appendingPathComponent(path).path)
++            }
++            let script = dir.appendingPathComponent("script")
++            try Data(text.replacingOccurrences(of: "/dev/console", with: "/dev/null").utf8).write(to: script)
++            let process = Process(), output = Pipe()
++            process.executableURL = URL(fileURLWithPath: "/bin/bash")
++            process.arguments = [script.path] + arguments
++            process.standardOutput = output
++            try process.run()
++            let data = output.fileHandleForReading.readDataToEndOfFile()
++            process.waitUntilExit()
++            return String(decoding: data, as: UTF8.self)
++        }
++        try volume.put(Data("#!/bin/bash\necho \"dpkg:$*\"\n".utf8), at: C.realDpkg, mode: 0o755)
++        #expect(try run(C.dpkg, ["--status-fd", "9", "-l"]) == "dpkg:--status-fd 9 -l\n")
++        let package = dir.appendingPathComponent("a b.deb")
++        try Data("package".utf8).write(to: package)
++        #expect(try !run(C.dpkg, ["--status-fd", "9", "--unpack", package.path]).contains("dpkg:"))
++        #expect(try !run(C.dpkg, ["--configure", "--pending"]).contains("dpkg:"))
++        let kept = m.appendingPathComponent(C.queue + "/00001/a b.deb").path
++        #expect(fm.fileExists(atPath: kept))
++        let done = try run(C.installer, []).split(separator: "\n").filter { $0.hasPrefix("dpkg:") }
++        #expect(done == ["dpkg:--unpack \(kept)", "dpkg:--configure --pending"])
++        #expect(try fm.contentsOfDirectory(atPath: m.appendingPathComponent(C.queue).path).isEmpty)
++    }
++
+     /// cydo, which Cydia runs for every root operation (dpkg, the /etc/apt/sources.list.d/cydia.list link), keeps its
+     /// set-user-ID bit: tar, not root, drops it, so the catalog gets the archive's mode.
+     @Test func cydoKeepsItsSetUserIDMode() throws {
 --- a/Packages/HostRuntime/Package.swift
 +++ b/Packages/HostRuntime/Package.swift
 @@ -3,7 +3,7 @@
