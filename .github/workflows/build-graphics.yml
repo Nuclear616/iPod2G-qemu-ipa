@@ -65,9 +65,15 @@ jobs:
             contrib
             include/hw/arm/guest-services
           submodules: false
-      - run: |
+      - shell: bash
+        run: |
           brew install ldid
-          bash .github/scripts/build-guest-gl.sh upstream-lighttouch build/guest-gl
+          for v in "dyld_stub_binder,|-bind_at_load" "|" "|-bind_at_load" "dyld_stub_binder,|-ld_classic -bind_at_load"; do
+            git -C upstream-lighttouch checkout -q -- contrib
+            echo "=== $v"
+            if BINDER="${v%%|*}" LINK="${v##*|}" bash .github/scripts/build-guest-gl.sh upstream-lighttouch build/guest-gl 2>&1 | tail -n 12; then echo "+++ works: $v"; break; fi
+          done
+          test -s build/guest-gl/OpenGLES
       - uses: actions/upload-artifact@v4
         with:
           name: guest-gl

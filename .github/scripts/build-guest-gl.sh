@@ -29,7 +29,7 @@ ln -s "$SDK/usr/include" "$WORK/sdk/usr/include"
     printf '%s\n' ___divsi3 ___modsi3 ___udivsi3 ___umodsi3 ___divdi3 ___moddi3 ___udivdi3 ___umoddi3 \
       ___fixdfdi ___fixsfdi ___fixunsdfdi ___fixunssfdi ___floatdidf ___floatdisf ___floatundidf ___floatundisf
   } | sort -u | sed 's/$/,/'
-  echo '      dyld_stub_binder ]'
+  echo "      ${BINDER-dyld_stub_binder,} ___dso_handle ]"
   echo '...'
 } > "$WORK/sdk/usr/lib/libSystem.tbd"
 
@@ -41,7 +41,9 @@ text = path.read_text()
 old = "-D_FORTIFY_SOURCE=0"
 if text.count(old) != 1:
     sys.exit("gles-public/build.sh has changed")
-path.write_text(text.replace(old, f"{old} -isystem '{headers}'"))
+text = text.replace(old, f"{old} -isystem '{headers}'")
+import os
+path.write_text(text.replace("-compatibility_version 1.0", os.environ.get("LINK", "") + " -compatibility_version 1.0"))
 PY
 ARMV6_SDK="$WORK/sdk" bash "$CONTRIB/gles-public/build.sh" "$OUTPUT/OpenGLES"
 cp "$CONTRIB/../include/hw/arm/guest-services/gles-names.h" "$OUTPUT/"
