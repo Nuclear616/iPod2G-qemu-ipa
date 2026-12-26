@@ -49,6 +49,7 @@ The app has two emulators. The first runs only iPhone OS 2.1.1 for the iPod touc
 | Where | What |
 | --- | --- |
 | `engine/lighttouch/build.sh`, `patches` | Builds the emulator as a framework that the app loads when it needs it |
+| `engine/lighttouch/guest-gl.sh`, `.github/workflows/build-angle.yml` | iOS 7 draws with OpenGL ES: the library in the guest that hands its calls to the emulator, and [ANGLE](https://chromium.googlesource.com/angle/angle), which draws them with Metal |
 | `engine/lighttouch/prepare-converter.sh`, `converter-patches` | What makes Light Touch's converter run on iOS |
 | `Sources/LightTouchDevices.swift` | Sets devices up and puts the arguments for the emulator together |
 | `engine/lighttouch/test` | Runs that same file on Linux |
@@ -84,7 +85,7 @@ The **Build IPA with iOS QEMU Runtime** workflow compiles the two emulators and 
 
 - Storage, secure connections, Cydia and the other iOS versions have been tested with the headless Linux build, not on a device yet.
 - Devices from before version 0.7 of the app have to be set up again for Cydia and the current certificates.
-- iOS 7 does not reach the home screen yet: it needs a graphics driver in the guest.
+- iOS 7 is new and only 7.1.2 has been tested. Its first start takes a few minutes, and it reacts slowly for the first two or three minutes after every start, while it does its own work in the background. Its Bluetooth is off.
 - The status bar still says iPod or iPad instead of QEMU on iPhone OS 2.1.1, and on those devices from iOS 4.2.
 - The iPhone 5 of Light Touch is not in the app, since it needs its graphics driver in the guest.
 - The NAND target is 8 GiB raw capacity; usable guest space is lower after firmware and reserved blocks.

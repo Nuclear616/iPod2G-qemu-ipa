@@ -1,0 +1,268 @@
+diff --git a/accel/tcg/tcg-accel-ops-mttcg.c b/accel/tcg/tcg-accel-ops-mttcg.c
+index d69e407..f70e62d 100644
+--- a/accel/tcg/tcg-accel-ops-mttcg.c
++++ b/accel/tcg/tcg-accel-ops-mttcg.c
+@@ -309,9 +309,12 @@ static void *mttcg_cpu_thread_fn(void *arg)
+ 
+         if (idle) {
+             qatomic_set(&cpu->idle, true);
++            cpu->idle_since = get_clock();
+         }
+         qemu_process_cpu_events(cpu);
+         if (idle) {
++            cpu->idle_ns += get_clock() - cpu->idle_since;
++            cpu->idle_since = 0;
+             qatomic_set(&cpu->exec_seen, true);
+             qatomic_set(&cpu->idle, false);
+         }
+diff --git a/hw/arm/gles-host.c b/hw/arm/gles-host.c
+index 811c097..4b53a89 100644
+--- a/hw/arm/gles-host.c
++++ b/hw/arm/gles-host.c
+@@ -5453,6 +5453,31 @@ static ram_addr_t gles_ram_block_end(ram_addr_t ram)
+     return end;
+ }
+ 
++/* The page at RAM offset `ram` has new contents. */
++static void gles_page_written(ram_addr_t ram)
++{
++    size_t page = ram >> TARGET_PAGE_BITS;
++
++    if (page >= gles_page_gen_len) {
++        size_t len = MAX(page + 1, gles_page_gen_len * 2);
++
++        gles_page_gen = g_renew(uint64_t, gles_page_gen, len);
++        memset(gles_page_gen + gles_page_gen_len, 0, (len - gles_page_gen_len) * sizeof(uint64_t));
++        gles_page_gen_len = len;
++    }
++    gles_page_gen[page] = ++gles_gen;
++}
++
++/*
++ * A writeback's bytes went to RAM [ram, ram + n), inside one page. Recorded as a generation right away: a bit in the VGA
++ * log would only be there to be found and cleared by the next look, and each clear walks the whole TLB.
++ */
++static void gles_ram_written(ram_addr_t ram, unsigned n)
++{
++    physical_memory_set_dirty_range(ram, n, DIRTY_CLIENTS_ALL & ~(1 << DIRTY_MEMORY_VGA));
++    gles_page_written(ram);
++}
++
+ /* Whether any of `s`'s pages was written since its texture was uploaded. */
+ static bool gles_surface_changed(GLESSurface *s)
+ {
+@@ -5468,20 +5493,11 @@ static bool gles_surface_changed(GLESSurface *s)
+         bool any = false;
+ 
+         for (unsigned k = i; k < j; k++) {
+-            size_t page = s->pages[k] >> TARGET_PAGE_BITS;
+-
+             if (!physical_memory_get_dirty_flag(s->pages[k], DIRTY_MEMORY_VGA)) {
+                 continue;
+             }
+             any = true;
+-            if (page >= gles_page_gen_len) {
+-                size_t len = MAX(page + 1, gles_page_gen_len * 2);
+-
+-                gles_page_gen = g_renew(uint64_t, gles_page_gen, len);
+-                memset(gles_page_gen + gles_page_gen_len, 0, (len - gles_page_gen_len) * sizeof(uint64_t));
+-                gles_page_gen_len = len;
+-            }
+-            gles_page_gen[page] = ++gles_gen;
++            gles_page_written(s->pages[k]);
+         }
+         if (!any) {
+             continue;
+@@ -6094,7 +6110,7 @@ static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
+                     WITH_RCU_READ_LOCK_GUARD() {
+                         memcpy(qemu_map_ram_ptr(NULL, ram + in), src + (size_t)row * s->width + done, n);
+                     }
+-                    physical_memory_set_dirty_range(ram + in, n, DIRTY_CLIENTS_ALL);
++                    gles_ram_written(ram + in, n);
+                     done += n;
+                 }
+             }
+@@ -6162,7 +6178,7 @@ static int gles_surface_writeback(CPUState *cpu, GLuint texture, GLESSurface *s)
+             WITH_RCU_READ_LOCK_GUARD() {
+                 memcpy(qemu_map_ram_ptr(NULL, ram), src + done, n);
+             }
+-            physical_memory_set_dirty_range(ram, n, DIRTY_CLIENTS_ALL);
++            gles_ram_written(ram, n);
+             done += n;
+         }
+     }
+diff --git a/hw/arm/guest-gles.c b/hw/arm/guest-gles.c
+index 1fda6f5..ca42da6 100644
+--- a/hw/arm/guest-gles.c
++++ b/hw/arm/guest-gles.c
+@@ -342,12 +342,17 @@ static int64_t gles_handle_call(CPUState *cpu, qc_gles_args_t *a)
+     return r;
+ }
+ 
++int64_t gles_call_ns;
++
+ int64_t qc_handle_gles(CPUState *cpu, qc_gles_args_t *a)
+ {
++    int64_t start = get_clock();
++
+     gles_execution_enter();
+     gf.armed = gf.pending = false;
+     int64_t result = gles_handle_call(cpu, a);
+     gles_execution_leave();
++    gles_call_ns += get_clock() - start;
+     /* A guest data abort can longjmp out of this helper. Release the renderer
+      * gate first, while still holding the BQL, so that fault retries cannot
+      * strand the gate or let another caller overwrite the pending fault. */
+diff --git a/hw/arm/s5l8930_display.c b/hw/arm/s5l8930_display.c
+index 2cc70be..0e42556 100644
+--- a/hw/arm/s5l8930_display.c
++++ b/hw/arm/s5l8930_display.c
+@@ -15,11 +15,13 @@
+ #include "qemu/osdep.h"
+ #include "qemu/log.h"
+ #include "qemu/timer.h"
++#include "hw/core/cpu.h"
+ #include "hw/core/irq.h"
+ #include "hw/core/qdev-properties.h"
+ #include "hw/arm/s5l8930.h"
+ #include "hw/arm/frame-timeline.h"
+ #include "hw/arm/panel-gamma.h"
++#include "hw/arm/guest-services/gles.h"
+ #include "system/runstate.h"
+ #include "ui/input.h"
+ #include "qemu/cutils.h"
+@@ -73,6 +75,8 @@
+ 
+ #define VBL_PERIOD_NS(s)    (NANOSECONDS_PER_SECOND / (s)->refresh_hz)   /* 60 Hz unless "refresh-hz" */
+ #define QUIET_RELATCH_VBLS  15        /* ~250 ms without a swap */
++#define PACE_VBLS           30        /* ~500 ms: how often vbl_pace looks */
++#define PACE_MAX            3         /* down to 20 frames a second */
+ #define SETTLED_VBLS        6         /* ~100 ms without a change */
+ #define UNSETTLED_VBLS      60        /* ~1 s of changes: something that never swaps, so it is shown as it is */
+ 
+@@ -177,6 +181,11 @@ struct S5L8930DisplayState {
+     unsigned unsettled_vbls; /* for how many VBLs they have not been the front's */
+     uint32_t swaps;          /* swaps latched since reset: frames the panel showed ("swaps") */
+     FrameTimeline ftl;       /* per-vsync latched-frame ring in guest-virtual time */
++    /* vbl_pace: the panel refreshes at refresh-hz / pace while drawing leaves the guest no time for anything else. */
++    uint32_t pace;           /* "vsync-divider" */
++    unsigned pace_vbls, pace_swaps; /* periods of refresh-hz and frames since the last look */
++    int64_t pace_from;       /* the last look: when, */
++    int64_t pace_idle, pace_gles; /* and the vCPU's sleep and the time in the guest's OpenGL ES calls so far */
+     uint32_t stop_after;     /* "stop-after-vsyncs": pause the VM after this many more vsyncs (0 = off) */
+     char vsync_input[32];    /* "vsync-input": one touch event delivered at the next vsync ("" = none) */
+ };
+@@ -351,11 +360,11 @@ static void vbl_rearm(S5L8930DisplayState *s)
+ {
+     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+ 
+-    s->next_vbl += VBL_PERIOD_NS(s);
++    s->next_vbl += VBL_PERIOD_NS(s) * s->pace;
+     if (s->next_vbl <= now) {
+         /* A whole frame behind (paused, descheduled, just loaded): resynchronize
+          * rather than hand the guest a burst of VBLs. */
+-        s->next_vbl = now + VBL_PERIOD_NS(s);
++        s->next_vbl = now + VBL_PERIOD_NS(s) * s->pace;
+     }
+     timer_mod(s->vbl, s->next_vbl);
+ }
+@@ -372,6 +381,40 @@ static void clcd_frame_end(S5L8930DisplayState *s)
+     clcd_update_irq(s);
+ }
+ 
++/*
++ * A guest that draws all the time (7.x's lock screen never stops moving) starts a frame at every VBL. Where the frames
++ * take all of the vCPU's time, its other threads get nothing: 7.1.2's CoreAnimation draws with a high priority, and
++ * launchd did not answer SpringBoard for nine seconds, so no touch ever had an effect. The panel then refreshes at half
++ * its rate, or at a third if drawing still takes most of the time, until the vCPU would have time to spare at the next
++ * faster one.
++ */
++static void vbl_pace(S5L8930DisplayState *s, bool new_frame)
++{
++    int64_t now = get_clock(), idle;
++    double all, busy, gles;
++
++    s->pace_swaps += new_frame;
++    s->pace_vbls += s->pace;
++    if (s->pace_vbls < PACE_VBLS) {
++        return;
++    }
++    idle = first_cpu->idle_ns + (first_cpu->idle_since ? now - first_cpu->idle_since : 0);
++    all = MAX(now - s->pace_from, 1);
++    busy = 1 - (idle - s->pace_idle) / all;
++    gles = (gles_call_ns - s->pace_gles) / all;
++    if (s->pace_swaps < PACE_VBLS / 8) {
++        s->pace = 1;                    /* nothing moves */
++    } else if (busy > 0.93 && s->pace < PACE_MAX && gles > (s->pace == 1 ? 0.2 : 0.45)) {
++        s->pace++;
++    } else if (s->pace > 1 && busy * s->pace / (s->pace - 1) < 0.8) {
++        s->pace--;
++    }
++    s->pace_from = now;
++    s->pace_idle = idle;
++    s->pace_gles = gles_call_ns;
++    s->pace_vbls = s->pace_swaps = 0;
++}
++
+ /* One frame: the queued swaps complete and the VBLs fire. */
+ static void vbl_tick(void *opaque)
+ {
+@@ -468,6 +511,7 @@ static void vbl_tick(void *opaque)
+     }
+     /* ponytail: the frame is the only CLCD source raised, the one AppleCLCD enables (its LUT and dither updates). */
+     clcd_frame_end(s);
++    vbl_pace(s, new_frame);
+     vbl_rearm(s);
+ }
+ 
+@@ -1212,6 +1256,8 @@ static void s5l8930_display_reset(DeviceState *dev)
+     s->front_valid = false;
+     s->shown = 0;
+     s->swaps = 0;
++    s->pace = 1;
++    s->pace_vbls = s->pace_swaps = 0;
+     frame_timeline_reset(&s->ftl);
+ 
+     /* What iBoot leaves behind: UI0 live on a panel-sized 32bpp buffer. The
+@@ -1325,6 +1371,7 @@ static void s5l8930_display_init(Object *obj)
+     sysbus_init_irq(sbd, &s->pipe[0].irq);
+     sysbus_init_irq(sbd, &s->clcd_irq);
+     sysbus_init_irq(sbd, &s->pipe[1].irq);
++    object_property_add_uint32_ptr(obj, "vsync-divider", &s->pace, OBJ_PROP_FLAG_READ);
+     object_property_add_uint32_ptr(obj, "swaps", &s->swaps, OBJ_PROP_FLAG_READ);
+     object_property_add_str(obj, "frame-timeline", s5l8930_get_frame_timeline, NULL);
+     object_property_add_uint32_ptr(obj, "stop-after-vsyncs", &s->stop_after, OBJ_PROP_FLAG_READWRITE);
+diff --git a/include/hw/arm/guest-services/gles.h b/include/hw/arm/guest-services/gles.h
+index 2ee6118..b941bc1 100644
+--- a/include/hw/arm/guest-services/gles.h
++++ b/include/hw/arm/guest-services/gles.h
+@@ -430,6 +430,8 @@ static inline const char *gles_id_name(uint32_t id)
+ 
+ #ifndef OUT_OF_TREE_BUILD
+ int64_t qc_handle_gles(CPUState *cpu, qc_gles_args_t *a);
++/* How long the guest's OpenGL ES calls have taken so far, all together (get_clock(), with the BQL). */
++extern int64_t gles_call_ns;
+ /* Guest-pointer access for the GL host: faults untouched pages in (guest-gles.c). */
+ int gles_guest_rw(CPUState *cpu, vaddr va, void *buf, size_t len, bool write);
+ /* Guest memory through the host pointers in the vCPU's TLB, as its own loads and stores reach it. False, having
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 64d96bd..2d47b55 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -429,6 +429,8 @@ struct qemu_work_item;
+  * @running: #true if CPU is currently running (lockless).
+  * @exec_seen: set by cpu_exec at a TB boundary, cleared by MTTCG's guest clock check (lockless).
+  * @idle: #true while the MTTCG vCPU thread sleeps in qemu_process_cpu_events; @idles counts its wakes (lockless).
++ * @idle_ns: how long the MTTCG vCPU thread has slept so far; @idle_since: when its present sleep began, 0 while it is
++ * awake (get_clock(), with the BQL).
+  * @has_waiter: #true if a CPU is currently waiting for the cpu_exec_end;
+  * valid under cpu_list_lock.
+  * @created: Indicates whether the CPU thread has been successfully created.
+@@ -502,6 +504,7 @@ struct CPUState {
+     bool running, has_waiter;
+     bool exec_seen, idle;
+     unsigned idles;
++    int64_t idle_ns, idle_since;
+     struct QemuCond *halt_cond;
+     bool thread_kicked;
+     bool created;

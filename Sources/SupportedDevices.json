@@ -1191,7 +1191,8 @@
     "status": "runs",
     "id": "n90ap-11D257",
     "setup": "download",
-    "size": 1204958925
+    "size": 1204958925,
+    "tried": true
    }
   ]
  },
