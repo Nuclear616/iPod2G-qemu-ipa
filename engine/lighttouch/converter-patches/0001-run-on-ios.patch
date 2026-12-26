@@ -440,6 +440,26 @@
          else { throw SandboxPatch.Error.notMachO }
          let base = lowest & 0xF000_0000
          bytes = b
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/SystemEdits.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/SystemEdits/SystemEdits.swift
+@@ -1047,7 +1047,7 @@
+     /// `keepingExisting` (tar -k): whatever is at a name already, a link included, stays as it is; only into a folder
+     /// that is there does the copy go on.
+     static func copyTree(_ src: URL, _ dst: URL, keepingExisting: Bool = false) throws {
+-        #if os(macOS)
++        #if !os(Windows)
+             guard let st = try DevicePath.status(src) else { throw DevicePath.failure("copy", src, ENOENT) }
+             if keepingExisting, let there = try DevicePath.kind(dst) {
+                 guard there == S_IFDIR, st.st_mode & S_IFMT == S_IFDIR else { return }
+@@ -1075,7 +1075,7 @@
+                 try put(DevicePath.read(src), dst)
+             }
+             try DevicePath.setPermissions(dst, st.st_mode & 0o7777)
+-            try DevicePath.setModified(dst, st.st_mtimespec)
++            try DevicePath.setModified(dst, st.modified)
+         #else
+             guard let kind = try DevicePath.kind(src) else {
+                 throw FirmwareError(.internal, "copy \(src.path): missing")
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/VFDecrypt/VFDecrypt.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/VFDecrypt/VFDecrypt.swift
 @@ -100,7 +100,7 @@
@@ -451,6 +471,154 @@
                  for i in 1..<max(chunks, 1) {
                      for j in 0..<16 { p[i * bs + j] ^= ct[i * bs - 16 + j] ^ ivs[i][j] }
                  }
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/VolumeMount/DevicePath.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/VolumeMount/DevicePath.swift
+@@ -19,6 +19,18 @@
+     import Darwin
+ #endif
+ 
++#if !os(Windows)
++    extension stat {
++        var modified: timespec {
++            #if canImport(Darwin)
++                st_mtimespec
++            #else
++                st_mtim
++            #endif
++        }
++    }
++#endif
++
+ public enum DevicePath {
+     #if os(macOS)
+         /// `url`'s path, refused unless it is absolute with no "." or ".." component. The sealed system volume's own
+@@ -215,6 +227,96 @@
+             guard try kind(url) == S_IFDIR else { throw FirmwareError(.unsupported, "\(url.path): not a folder") }
+             return try FileManager.default.contentsOfDirectory(atPath: path(url))
+         }
++    #elseif !os(Windows)
++        // The same rules without the open flags that only macOS has: a link at `url` itself is never followed.
++
++        static func path(_ url: URL) throws -> String { url.path }
++
++        static func failure(_ what: String, _ url: URL, _ e: Int32 = errno) -> FirmwareError {
++            FirmwareError(.internal, "\(what) \(url.path): \(String(cString: strerror(e)))")
++        }
++
++        /// `url`'s lstat (a link is a link), or nil when there is nothing there.
++        static func status(_ url: URL) throws -> stat? {
++            var st = stat()
++            guard lstat(url.path, &st) == 0 else {
++                if errno == ENOENT || errno == ENOTDIR { return nil }
++                throw failure("stat", url)
++            }
++            return st
++        }
++
++        public static func kind(_ url: URL) throws -> mode_t? { try status(url).map { $0.st_mode & S_IFMT } }
++        public static func exists(_ url: URL) -> Bool { ((try? kind(url)) ?? nil) != nil }
++        public static func isDirectory(_ url: URL) -> Bool { ((try? kind(url)) ?? nil) == S_IFDIR }
++        public static func isLink(_ url: URL) -> Bool { ((try? kind(url)) ?? nil) == S_IFLNK }
++
++        public static func permissions(_ url: URL) throws -> mode_t {
++            guard let st = try status(url) else { throw failure("stat", url, ENOENT) }
++            return st.st_mode & 0o7777
++        }
++        public static func setPermissions(_ url: URL, _ mode: mode_t) throws {
++            if isLink(url) { return }  // a link's own permissions mean nothing
++            guard chmod(url.path, mode) == 0 else { throw failure("chmod", url) }
++        }
++
++        public static func read(_ url: URL) throws -> Data {
++            guard try kind(url) == S_IFREG else {
++                throw FirmwareError(.unsupported, "read \(url.path): not a regular file")
++            }
++            return try Data(contentsOf: url)
++        }
++        public static func dictionary(_ url: URL) -> NSMutableDictionary? {
++            guard let data = try? read(url) else { return nil }
++            return (try? mutablePlistDictionary(from: data)) ?? nil
++        }
++        public static func write(_ data: Data, _ url: URL, mode: mode_t? = nil) throws {
++            if let st = try status(url) {
++                let type = st.st_mode & S_IFMT
++                if type == S_IFLNK || (type == S_IFREG && st.st_nlink > 1) {
++                    guard unlink(url.path) == 0 else { throw failure("unlink", url) }
++                } else if type != S_IFREG {
++                    throw FirmwareError(.unsupported, "write \(url.path): not a regular file")
++                }
++            }
++            try data.write(to: url)
++            if let mode { try setPermissions(url, mode) }
++        }
++        public static func mkdirs(_ url: URL) throws {
++            switch try kind(url) {
++            case S_IFDIR?: return
++            case nil: break
++            default: throw FirmwareError(.unsupported, "mkdir \(url.path): not a folder (links are not followed)")
++            }
++            try mkdirs(url.deletingLastPathComponent())
++            guard mkdir(url.path, 0o777) == 0 || errno == EEXIST else { throw failure("mkdir", url) }
++        }
++        public static func remove(_ url: URL) throws {
++            guard let type = try kind(url) else { return }
++            if type == S_IFDIR {
++                for name in try contents(url) { try remove(url.appendingPathComponent(name)) }
++            }
++            guard (type == S_IFDIR ? rmdir(url.path) : unlink(url.path)) == 0 else { throw failure("remove", url) }
++        }
++        public static func symlink(_ url: URL, to target: String) throws {
++            guard symlinkat(target, AT_FDCWD, url.path) == 0 else { throw failure("symlink", url) }
++        }
++        static func setModified(_ url: URL, _ time: timespec) throws {
++            let times = [time, time]
++            guard utimensat(AT_FDCWD, url.path, times, AT_SYMLINK_NOFOLLOW) == 0 else { throw failure("utimes", url) }
++        }
++        public static func linkTarget(_ url: URL) throws -> String {
++            try FileManager.default.destinationOfSymbolicLink(atPath: url.path)
++        }
++        public static func real(_ url: URL) throws -> URL {
++            guard let p = realpath(url.path, nil) else { throw failure("realpath", url) }
++            defer { free(p) }
++            return URL(fileURLWithPath: String(cString: p), isDirectory: true)
++        }
++        public static func contents(_ url: URL) throws -> [String] {
++            guard try kind(url) == S_IFDIR else { throw FirmwareError(.unsupported, "\(url.path): not a folder") }
++            return try FileManager.default.contentsOfDirectory(atPath: url.path)
++        }
+     #else
+         static func path(_ url: URL) throws -> String { url.path }
+         public static func kind(_ url: URL) throws -> mode_t? {
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/VolumeMount/MountedVolume.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/VolumeMount/MountedVolume.swift
+@@ -13,7 +13,7 @@
+     func url(_ path: String) -> URL { path.isEmpty ? root : root.appendingPathComponent(path) }
+ 
+     public func item(at path: String) throws -> VolumeItem? {
+-        #if os(macOS)
++        #if !os(Windows)
+             guard let st = try DevicePath.status(url(path)) else { return nil }
+             let kind: VolumeItem.Kind =
+                 switch st.st_mode & S_IFMT {
+@@ -28,8 +28,7 @@
+                 mode: UInt16(st.st_mode),
+                 size: kind == .folder ? 0 : UInt64(st.st_size),
+                 modified: Date(
+-                    timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec) + TimeInterval(st.st_mtimespec.tv_nsec)
+-                        / 1e9
++                    timeIntervalSince1970: TimeInterval(st.modified.tv_sec) + TimeInterval(st.modified.tv_nsec) / 1e9
+                 )
+             )
+         #else
+@@ -103,7 +102,7 @@
+     public func remove(_ path: String) throws { try DevicePath.remove(url(path)) }
+ 
+     public func setModified(_ path: String, _ date: Date) throws {
+-        #if os(macOS)
++        #if !os(Windows)
+             let t = date.timeIntervalSince1970.rounded(.down)
+             let ns = Int((date.timeIntervalSince1970 - t) * 1e9)
+             try DevicePath.setModified(url(path), timespec(tv_sec: Int(t), tv_nsec: ns))
 --- a/Packages/FirmwareKit/Sources/FirmwareSchema/NoProcess.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareSchema/NoProcess.swift
 @@ -0,0 +1,20 @@
