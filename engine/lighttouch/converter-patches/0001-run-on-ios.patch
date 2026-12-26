@@ -223,6 +223,274 @@
              throw FirmwareError(
                  .internal,
                  "the restore boot needs --helper (LightTouchDevice); got \(c.o.helper?.path ?? "none")"
+--- a/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45FTL+Repair.swift
++++ b/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45FTL+Repair.swift
+@@ -0,0 +1,265 @@
++// N45FTL.repair: puts the S5L8900 devices' flash in order after a stop without the guest's own shutdown, so that the
++// next boot finds the FTL as a shutdown leaves it. Without this the guest's FTL_Restore reads every page of the volume
++// twice (iBoot, then the kernel; minutes under emulation), and iPhone OS 1.0's gives logical blocks a wrong place:
++// after one it mapped logical block 2 to logical block 3's data and left out the last writes to logical block 5.
++//
++// What the FTL leaves behind is complete without its tables. Each data page's spare has its logical page number and
++// the write age, which only rises, and a log block is written from its first page to its last. So a logical page's
++// newest copy is the one with the highest age, and in the same block the one furthest back. Every logical block whose newest
++// pages are not already one block in order is written to an unused block as one, and the blocks that held older copies are
++// erased. Then the current control block gets the tables of a flash with no log blocks, as metadataPages has them.
++//
++// A repair that is interrupted leaves nothing worse: the tables, written last, are what ends the unclean state, and
++// until then every page's newest copy exists.
++//
++//   try N45FTL.repair(nand: changes/nand)     // whether it had to; false too for a store that isn't an S5L8900's
++
++import Foundation
++
++extension N45FTL {
++    /// The FTL's page types: the context, the first of the control pages, the last, and data (the second kind is the
++    /// last page of a block written in order).
++    private static let contextType: UInt8 = 0x43, controlTypes: ClosedRange<UInt8> = 0x43...0x4F
++    private static let dataTypes: ClosedRange<UInt8> = 0x40...0x41
++
++    @discardableResult
++    public static func repair(nand: URL) throws -> Bool {
++        guard let image = PageNANDImage.of(nand), image.board == "s5l8900" else { return false }
++        let store = try PageNANDImage.Store(nand, writable: true)
++        let flash = try Flash(store)
++        guard let control = try flash.control(), control.last.type != contextType else { return false }
++        try flash.repair(control)
++        return true
++    }
++
++    /// The flash as the FTL sees it, in virtual blocks: one block of every bank, their pages in turn.
++    private struct Flash {
++        struct Control {
++            let block: Int, age: UInt32
++            let last: (page: Int, type: UInt8)
++        }
++
++        /// The newest copies of a logical block's pages.
++        struct Newest {
++            var ages: [UInt32], places: [Int32]
++            var blocks: [Int] = []
++        }
++
++        let store: PageNANDImage.Store
++        let banks: Int, pages: Int
++        /// The blocks that the VFL has the FTL keep its tables in
++        let controlBlocks: [Int]
++        /// For each bank, the blocks it uses in place of bad ones
++        let replaced: [[Int: Int]]
++
++        init(_ store: PageNANDImage.Store) throws {
++            self.store = store
++            banks = store.image.chips
++            pages = N45NAND.superblock(store.image.chips)
++            var newest: (age: UInt32, blocks: [Int])?
++            var replaced: [[Int: Int]] = []
++            for bank in 0..<banks {
++                guard let context = try Self.vflContext(store, bank) else {
++                    throw FirmwareError(.unsupported, "\(store.url.path): bank \(bank) has no VFL context")
++                }
++                let age = try le32(context, 0)
++                if newest.map({ age > $0.age }) ?? true {
++                    newest = (age, try (0..<N45NAND.cxtBlocks).map { Int(try le16(context, 4 + 2 * $0)) })
++                }
++                let first = Int(try le16(context, 0x1C))
++                replaced.append(
++                    Dictionary(
++                        try (0..<min(Int(try le16(context, 0x1A)), N45NAND.maxReserved)).map {
++                            (Int(try le16(context, 0x20 + 2 * $0)), first + $0)
++                        }, uniquingKeysWith: { $1 }))
++            }
++            controlBlocks = newest?.blocks ?? []
++            self.replaced = replaced
++            guard Set(controlBlocks).count == N45NAND.cxtBlocks, controlBlocks.allSatisfy((0..<virtualBlocks).contains)
++            else { throw FirmwareError(.unsupported, "\(store.url.path): the VFL lists no FTL context blocks") }
++        }
++
++        /// The last context a bank's VFL wrote: its ages fall, from block to block too.
++        static func vflContext(_ store: PageNANDImage.Store, _ bank: Int) throws -> [UInt8]? {
++            var newest: (age: UInt32, context: [UInt8])?
++            for block in N45NAND.vflCxtBlock..<N45NAND.reservedStart {
++                for page in 0..<N45NAND.pagesPerBlock {
++                    let record = try store.read(bank, block * N45NAND.pagesPerBlock + page)
++                    guard record != store.image.blankRecord else { break }
++                    let context = [UInt8](record[..<N45NAND.page])
++                    let age = try le32(context, 0xC)
++                    guard record[N45NAND.page + 9] == 0x80, K48NAND.vflChecksum(context) == context,
++                        newest.map({ age <= $0.age }) ?? true
++                    else { continue }
++                    newest = (age, context)
++                }
++            }
++            return newest?.context
++        }
++
++        func location(_ block: Int, _ page: Int) -> N45NAND.Page {
++            let bank = page % banks
++            return .init(bank: bank, page: physical(block, bank) * N45NAND.pagesPerBlock + page / banks)
++        }
++
++        func physical(_ block: Int, _ bank: Int) -> Int {
++            replaced[bank][block + N45NAND.ftlStart] ?? block + N45NAND.ftlStart
++        }
++
++        /// The current control block, which the FTL takes for the one whose first page has the lowest age.
++        func control() throws -> Control? {
++            var current: (block: Int, age: UInt32)?
++            for block in controlBlocks {
++                let record = try store.read(location(block, 0))
++                guard controlTypes.contains(record[N45NAND.page + 9]) else { continue }
++                let age = try le32(record, N45NAND.page)
++                if current.map({ age < $0.age }) ?? true { current = (block, age) }
++            }
++            guard let current else { return nil }
++            for page in (0..<pages).reversed() {
++                let record = try store.read(location(current.block, page))
++                guard record != store.image.blankRecord else { continue }
++                return Control(
++                    block: current.block, age: try le32(record, N45NAND.page), last: (page, record[N45NAND.page + 9]))
++            }
++            return nil
++        }
++
++        func repair(_ control: Control) throws {
++            // Read the spares of everything the FTL has.
++            let used = (0..<banks).map { store.dataBlocks($0) }
++            let special = Set(replaced.flatMap(\.keys))
++            var logical: [Int: Newest] = [:]
++            var written = Set<Int>(), highest: UInt32 = 0
++            var buffer = [UInt8](repeating: 0, count: store.image.blockBytes)
++            var spares = [(number: UInt32, age: UInt32, type: UInt8, written: Bool)](
++                repeating: (0, 0, 0, false), count: pages)
++            for block in 0..<virtualBlocks where !controlBlocks.contains(block) {
++                guard (0..<banks).contains(where: { used[$0].contains(physical(block, $0)) }) else { continue }
++                for bank in 0..<banks {
++                    try K48NANDImage.read(
++                        store.fds[bank], &buffer, at: physical(block, bank) * store.image.blockBytes)
++                    buffer.withUnsafeBytes { bytes in
++                        // Stored inverted, so a page that was never written is all zeros.
++                        for page in 0..<N45NAND.pagesPerBlock {
++                            let at = page * store.image.stride + N45NAND.page
++                            let low = bytes.loadUnaligned(fromByteOffset: at, as: UInt64.self)
++                            let high = bytes.loadUnaligned(fromByteOffset: at + 8, as: UInt32.self)
++                            spares[page * banks + bank] = (
++                                ~UInt32(truncatingIfNeeded: low.littleEndian),
++                                ~UInt32(truncatingIfNeeded: low.littleEndian >> 32),
++                                ~UInt8(truncatingIfNeeded: high.littleEndian >> 8), low != 0 || high != 0
++                            )
++                        }
++                    }
++                }
++                guard spares.contains(where: \.written) else { continue }
++                written.insert(block)
++                for (page, spare) in spares.enumerated() where spare.written && dataTypes.contains(spare.type) {
++                    let (number, offset) = Int(spare.number).quotientAndRemainder(dividingBy: pages)
++                    guard number < N45NAND.mappedLBNs else {
++                        throw FirmwareError(.unsupported, "virtual block \(block) has logical page \(spare.number)")
++                    }
++                    highest = max(highest, spare.age)
++                    var entry =
++                        logical.removeValue(forKey: number)
++                        ?? Newest(ages: .init(repeating: 0, count: pages), places: .init(repeating: -1, count: pages))
++                    if entry.places[offset] < 0 || spare.age >= entry.ages[offset] {
++                        entry.ages[offset] = spare.age
++                        entry.places[offset] = Int32(block * pages + page)
++                    }
++                    if entry.blocks.last != block { entry.blocks.append(block) }
++                    logical[number] = entry
++                }
++            }
++
++            // Every logical block in one block.
++            var unused = (0..<virtualBlocks).filter {
++                !controlBlocks.contains($0) && !written.contains($0) && !special.contains($0 + N45NAND.ftlStart)
++            }[...]
++            var map = [Int](repeating: 0xFFFF, count: N45NAND.mapTables * N45NAND.page / 2)
++            for (number, entry) in logical.sorted(by: { $0.key < $1.key }) {
++                let first = Int(entry.places[0])
++                if first >= 0, first % pages == 0, !special.contains(first / pages + N45NAND.ftlStart),
++                    entry.places.enumerated().allSatisfy({ $1 < 0 || Int($1) == first + $0 })
++                {
++                    map[number] = first / pages
++                    continue
++                }
++                guard let block = unused.popFirst() else {
++                    throw FirmwareError(.unsupported, "\(store.url.path): the flash has no unused block")
++                }
++                highest += 1
++                for (offset, place) in entry.places.enumerated() {
++                    var record = [UInt8](repeating: 0, count: N45NAND.page + N45NAND.spare)
++                    if place >= 0 { record = try store.read(location(Int(place) / pages, Int(place) % pages)) }
++                    var spare = N45NAND.dataSpare(number * pages + offset)
++                    N45NAND.put(&spare, 4, UInt64(highest), 4)
++                    record.replaceSubrange(N45NAND.page..., with: spare)
++                    try store.write(location(block, offset), record)
++                }
++                map[number] = block
++            }
++            try store.sync()
++
++            let kept = Set(map)
++            for block in written where !kept.contains(block) {
++                try erase(block)
++                if !special.contains(block + N45NAND.ftlStart) { unused.append(block) }
++            }
++            // The free blocks, and an empty one for each logical block that was never written
++            guard unused.count >= N45NAND.freeBlocks + N45NAND.mappedLBNs - logical.count else {
++                throw FirmwareError(.unsupported, "\(store.url.path): the flash has too few unused blocks")
++            }
++            var empty = unused.sorted()[...]
++            let free = (0..<N45NAND.freeBlocks).compactMap { _ in empty.popFirst() }
++            for number in 0..<N45NAND.mappedLBNs where map[number] == 0xFFFF { map[number] = empty.removeFirst() }
++            try writeTables(control, map: map, free: free, age: highest)
++            try store.sync()
++        }
++
++        func erase(_ block: Int) throws {
++            let zeros = [UInt8](repeating: 0, count: store.image.blockBytes)
++            for bank in 0..<banks {
++                try K48NANDImage.write(store.fds[bank], zeros[...], at: physical(block, bank) * zeros.count)
++            }
++        }
++
++        /// The tables in the order the FTL writes them: the map, the erase and read counters, the places in the log blocks,
++        /// and last the context that lists where they are.
++        func writeTables(_ control: Control, map: [Int], free: [Int], age: UInt32) throws {
++            let counters = N45NAND.mapTables
++            let places = (logs * pages * 2 + N45NAND.page - 1) / N45NAND.page
++            var block = control.block, page = control.last.page + 1
++            if page + N45NAND.mapTables + 2 * counters + places + 1 > pages {
++                guard let next = controlBlocks.first(where: { $0 != block }) else { return }
++                try erase(next)
++                (block, page) = (next, 0)
++            }
++            let usn = control.age &- 1
++            func add(_ type: UInt8, _ index: Int, _ data: [UInt8]) throws -> UInt64 {
++                try store.write(location(block, page), data + N45NAND.cxtSpare(type: type, index: index, age: usn))
++                page += 1
++                return UInt64(block * pages + page - 1)
++            }
++            let zeros = [UInt8](repeating: 0, count: N45NAND.page)
++            var context = N45NAND.ftlMeta(banks: banks)
++            for i in 0..<N45NAND.mapTables {
++                var data = zeros
++                for j in 0..<N45NAND.page / 2 { N45NAND.put(&data, 2 * j, UInt64(map[i * N45NAND.page / 2 + j]), 2) }
++                N45NAND.put(&context, 0x38 + 4 * i, try add(0x46, i, data), 4)
++            }
++            for i in 0..<counters { N45NAND.put(&context, 0x80 + 4 * i, try add(0x49, i, zeros), 4) }
++            for i in 0..<counters { N45NAND.put(&context, 0x320 + 4 * i, try add(0x44, i, zeros), 4) }
++            for i in 0..<places {
++                N45NAND.put(&context, 0x110 + 4 * i, try add(0x45, i, [UInt8](repeating: 0xFF, count: N45NAND.page)), 4)
++            }
++            N45NAND.put(&context, 0, UInt64(usn), 4)
++            N45NAND.put(&context, 4, UInt64(age), 4)
++            for (i, vb) in free.enumerated() { N45NAND.put(&context, 0xE + 2 * i, UInt64(vb), 2) }
++            for (i, vb) in controlBlocks.enumerated() { N45NAND.put(&context, 0x312 + 2 * i, UInt64(vb), 2) }
++            N45NAND.put(&context, 0x318, UInt64(block * pages + page), 4)
++            _ = try add(contextType, 0xFFFF, context)
++        }
++    }
++}
 --- a/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45NAND.swift
 +++ b/Packages/FirmwareKit/Sources/FirmwareKit/N45/N45NAND.swift
 @@ -246,19 +246,22 @@

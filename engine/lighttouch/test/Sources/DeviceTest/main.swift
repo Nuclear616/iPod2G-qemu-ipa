@@ -6,7 +6,10 @@
 //     the certificate authority of the engine in the file AUTHORITY.
 // DeviceTest arguments <device> <boot ROMs> <serial log> <machines.json> <root certificates> <authority>
 //     Prints the arguments to start it with, one per line.
+// DeviceTest repair <the nand folder in a device's changes>
+//     Puts the flash of a stopped iPhone or iPod touch 1G in order, as starting it does.
 
+import FirmwareKit
 import Foundation
 import HostRuntime
 
@@ -57,6 +60,9 @@ case "arguments" where command.count == 7:
         changes: url(1).appendingPathComponent("changes", isDirectory: true), bootroms: url(2), serial: url(3),
         https: (url(5), url(6)))
     print(arguments.joined(separator: "\n"))
+case "repair" where command.count == 2:
+    let start = Date()
+    print(try N45FTL.repair(nand: url(1)) ? "repaired" : "nothing to do", String(format: "in %.2f s", -start.timeIntervalSinceNow))
 default:
     print("See main.swift for the arguments.")
     exit(2)
